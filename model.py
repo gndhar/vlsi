@@ -1,4 +1,13 @@
-testcase = 'small'
+import argparse
+
+parser = argparse.ArgumentParser()
+
+parser.add_argument("-t", "--testcase", default="small")
+
+args = parser.parse_args()
+
+testcase = args.testcase
+
 files = "./test-cases/" + testcase + "/"
 
 import os
@@ -52,30 +61,31 @@ with open(files + input_file, "r") as file:
 
 for input in inputs:
     T = len(input)
-    V_states = [[0. for i in range(N)] for j in range(T)]
+    prob = [0. for i in range(N)]
+    temp = [0. for i in range(N)]
     backtrack = [[0 for i in range(N)] for j in range(T)]
-    path = [0] * T
     # t = 1
     for j in range(N):
-        V_states[0][j] = A_data[0][j] + B_data[j][input[0] - 1]
+        prob[j] = A_data[0][j] + B_data[j][input[0] - 1]
 
     # t > 1
     for t in range(1, T):
         for j in range(N):
-            v_prev = V_states[t-1]
             a_ij = [A_data[i+1][j] for i in range(N)]
-            scores = np.array(v_prev) + np.array(a_ij)
+            scores = np.array(prob) + np.array(a_ij)
             mx_idx = np.argmax(scores)
             mx_val = scores[mx_idx]
-            V_states[t][j] = mx_val + B_data[j][input[t] - 1]
+            temp[j] = mx_val + B_data[j][input[t] - 1]
             backtrack[t][j] = mx_idx + 1
+        prob = temp.copy()
 
-    # print(V_states[-1])
-    v_prob = max(V_states[-1])
-    path[T-1] = np.argmax(V_states[-1]) + 1
+    path = [0] * T
+    v_prob = max(prob)
+    path[T-1] = np.argmax(prob) + 1
     for t in range(T-2, -1, -1):
         path[t] = backtrack[t+1][path[t+1] - 1]
     for i in path:
-        print(hex(i)[2:])
+        print(f"{i:08x}")
     print(struct.pack('!f', v_prob).hex())
-
+    print("f"*8)
+print("0"*8)
