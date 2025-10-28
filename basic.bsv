@@ -33,11 +33,11 @@ module mkViterbi (Empty);
     Reg#(Bit#(32)) max_t                               <- mkReg(0);
     Reg#(Bit#(32)) i                                   <- mkReg(0);
     Reg#(Bit#(32)) j                                   <- mkReg(0);
-    Reg#(Vector#(2, Vector#(10, FP32))) probab         <- mkReg(newVector);
-    Reg#(Vector#(10, Vector#(10, Bit#(32)))) bt        <- mkReg(newVector);
+    Reg#(Vector#(2, Vector#(32, FP32))) probab         <- mkReg(newVector);
+    Reg#(Vector#(40, Vector#(32, Bit#(32)))) bt        <- mkReg(newVector);
     Reg#(FP32) max_val                                 <- mkRegU;
     Reg#(Bit#(32)) max_state                           <- mkRegU;
-    Reg#(Vector#(10, Bit#(32))) path                   <- mkReg(newVector);
+    Reg#(Vector#(40, Bit#(32))) path                   <- mkReg(newVector);
 
     rule setup (state == SETUP);
         n <= readFileN.sub('b0);
@@ -120,8 +120,11 @@ module mkViterbi (Empty);
             if (next_j >= n)
             begin
                 j <= 0;
-                if (next_t >= 10)
+                if (next_t >= 40)
+                begin
+                    $display("t overflow");
                     state <= FINISH; // handle better
+                end
                 else
                 begin
                     t <= t + 1;
