@@ -20,10 +20,10 @@ function String stateToString(STATE s);
 endfunction
 
 module mkViterbi (Empty);
-    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad("./test-cases/vsmall/N_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad("./test-cases/vsmall/A_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad("./test-cases/vsmall/B_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileInput         <- mkRegFileFullLoad("./test-cases/vsmall/input_small.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad("./test-cases/huge/N_huge.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad("./test-cases/huge/A_huge.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad("./test-cases/huge/B_huge.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileInput         <- mkRegFileFullLoad("./test-cases/huge/input_huge.dat");
     Reg#(Bit#(32)) n                                   <- mkRegU;
     Reg#(Bit#(32)) m                                   <- mkRegU;
     Reg#(Bit#(32)) inputPos                            <- mkReg(0);
@@ -64,6 +64,7 @@ module mkViterbi (Empty);
         FP32 a_0j  = unpack(readFileA.sub(j));
         FP32 b_jo1 = unpack(readFileB.sub(j*m + inputData - 1));
         probab[0][j] <= adder(a_0j, b_jo1);
+        // $display("FP32Add: %08h + %08h = %08h", a_0j, b_jo1, adder(a_0j, b_jo1));
         // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
         bt[0][j] <= 0;
         // $display("bt write %d %d %d", 0, j, 0);
@@ -193,10 +194,10 @@ module mkViterbi (Empty);
     endrule : finish
 
     // rule print_state;
-        // $display("STATE: %s", stateToString(state));
-        // $display("t: %d", t);
-        // $display("i: %d", i);
-        // $display("j: %d", j);
+    //     $display("STATE: %s", stateToString(state));
+    //     $display("t: %d", t);
+    //     $display("i: %d", i);
+    //     $display("j: %d", j);
     // endrule : print_state
 
 endmodule : mkViterbi

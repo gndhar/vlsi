@@ -74,7 +74,7 @@ function Bool isGreaterThan(FP32 value, FP32 target);
     begin
         if (value.exponent > target.exponent)
             a = True;
-        else
+        else if (value.exponent == target.exponent)
         begin
             if (value.mantissa > target.mantissa)
                 a = True;
@@ -84,7 +84,7 @@ function Bool isGreaterThan(FP32 value, FP32 target);
     begin
         if (target.exponent > value.exponent)
             a = True;
-        else
+        else if (target.exponent == value.exponent)
         begin
             if (target.mantissa > value.mantissa)
                 a = True;
@@ -95,9 +95,9 @@ endfunction: isGreaterThan
 
 module mkAdder_tb (Empty);
     rule checkAddition;
-        let a = unpack('h40400000);
-        let b = unpack('h00000000);
-        $display("%10h", adder(a, b));
+        let a = unpack('hc1230035);
+        let b = unpack('hc03cda31);
+        $display("%10h", isGreaterThan(a, b));
         $finish(0);
     endrule : checkAddition
 endmodule: mkAdder_tb

@@ -67,6 +67,8 @@ for input in inputs:
     # t = 1
     for j in range(N):
         prob[j] = A_data[0][j] + B_data[j][input[0] - 1]
+        # print(struct.pack('!f', prob[j]).hex())
+
 
     # t > 1
     for t in range(1, T):
@@ -76,7 +78,9 @@ for input in inputs:
             mx_idx = np.argmax(scores)
             mx_val = scores[mx_idx]
             temp[j] = mx_val + B_data[j][input[t] - 1]
+            print("probab", t, j, struct.pack('!f', temp[j]).hex())
             backtrack[t][j] = mx_idx + 1
+            print("bt write", t, j, backtrack[t][j])
         prob = temp.copy()
 
     path = [0] * T
