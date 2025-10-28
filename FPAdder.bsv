@@ -63,6 +63,36 @@ function FP32 adder(FP32 a, FP32 b);
     return out;
 endfunction: adder
 
+function Bool isGreaterThan(FP32 value, FP32 target);
+    let a = False;
+    if (value.sign != target.sign)
+    begin
+        if (value.sign > target.sign)
+            a = True;
+    end
+    else if (value.sign == 0)
+    begin
+        if (value.exponent > target.exponent)
+            a = True;
+        else
+        begin
+            if (value.mantissa > target.mantissa)
+                a = True;
+        end
+    end
+    else if (value.sign == 1)
+    begin
+        if (target.exponent > value.exponent)
+            a = True;
+        else
+        begin
+            if (target.mantissa > value.mantissa)
+                a = True;
+        end
+    end
+    return a;
+endfunction: isGreaterThan
+
 module mkAdder_tb (Empty);
     rule checkAddition;
         let a = unpack('h40400000);
