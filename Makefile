@@ -39,4 +39,3 @@ b_sim:
 clean:
 	@rm -rf $(BUILDDIR) $(VERILOGDIR) *.vcd *.dat
 	@echo "Build directories cleaned"
-

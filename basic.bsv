@@ -3,107 +3,206 @@ package basic;
 import RegFile :: *;
 import Vector :: *;
 import DReg :: *;
+import FPAdder :: *;
 
-typedef enum {READ_NM, PRE_COMPUTE, COMPUTE, POST_COMPUTE, COMPLETE} STATE deriving(Bits, Eq, Bounded);
+typedef enum {SETUP, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
+
+function String stateToString(STATE s);
+    case (s)
+        SETUP:      return "SETUP";
+        INPUT_RD:   return "INPUT_RD";
+        INPUT_FWD:  return "INPUT_FWD";
+        PRE_BACKWD: return "PRE_BACKWD";
+        BACKWD:     return "BACKWD";
+        FLUSH:      return "FLUSH";
+        FINISH:     return "FINISH";
+    endcase
+endfunction
 
 module mkViterbi (Empty);
-    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad("./test-cases/small/N_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad("./test-cases/small/A_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad("./test-cases/small/B_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileInput         <- mkRegFileFullLoad("./test-cases/small/input_small.dat");
-    Reg#(Maybe#(Bit#(32))) n                           <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Bit#(32))) m                           <- mkReg(tagged Invalid);
-    Reg#(STATE) state                                  <- mkReg(READ_NM);
-    Reg#(Vector#(10, Vector#(10, Bit#(32)))) v_states  <- mkReg(newVector);
-    Reg#(Vector#(10, Vector#(10, Bit#(32)))) backtrack <- mkReg(newVector);
-    Reg#(Bit#(32)) count                               <- mkReg(0);
-    Reg#(Bit#(32)) t                                   <- mkReg(1);
+    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad("./test-cases/huge/N_huge.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad("./test-cases/huge/A_huge.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad("./test-cases/huge/B_huge.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileInput         <- mkRegFileFullLoad("./test-cases/huge/input_huge.dat");
+    Reg#(Bit#(32)) n                                   <- mkRegU;
+    Reg#(Bit#(32)) m                                   <- mkRegU;
+    Reg#(Bit#(32)) inputPos                            <- mkReg(0);
+    Reg#(Bit#(32)) inputData                           <- mkRegU;
+    Reg#(STATE) state                                  <- mkReg(SETUP);
+    Reg#(Bit#(32)) t                                   <- mkReg(0);
+    Reg#(Bit#(32)) max_t                               <- mkReg(0);
     Reg#(Bit#(32)) i                                   <- mkReg(0);
-    Reg#(Bit#(32)) best_v_state                        <- mkReg(0);
-    Reg#(Bit#(32)) best_v_idx                          <- mkReg(0);
-    Reg#(Vector#(10, Bit#(32))) path                   <- mkReg(newVector);
+    Reg#(Bit#(32)) j                                   <- mkReg(0);
+    Reg#(Vector#(2, Vector#(32, FP32))) probab         <- mkReg(newVector);
+    Reg#(Vector#(40, Vector#(32, Bit#(32)))) bt        <- mkReg(newVector);
+    Reg#(FP32) max_val                                 <- mkRegU;
+    Reg#(Bit#(32)) max_state                           <- mkRegU;
+    Reg#(Vector#(40, Bit#(32))) path                   <- mkReg(newVector);
 
-    rule readNM (state == READ_NM);
-        n <= tagged Valid readFileN.sub('b0);
-        m <= tagged Valid readFileN.sub('b1);
-        state <= PRE_COMPUTE;
-    endrule : readNM
+    rule setup (state == SETUP);
+        n <= readFileN.sub('b0);
+        m <= readFileN.sub('b1);
+        state <= INPUT_RD;
+    endrule : setup
 
-    rule precompute (state == PRE_COMPUTE && count < fromMaybe(10, n));
-        // $display("%h", count);
-        let inp = readFileInput.sub(0);
-        if (inp != 0)
-            v_states[0][count] <= readFileA.sub(count) + readFileB.sub(fromMaybe(0, n)*count + inp - 1);
-        let next_count = count + 1;
-        if (inp == 0 || next_count >= fromMaybe(10, n))
+    rule input_read (state == INPUT_RD);
+        let inputValue = readFileInput.sub(inputPos);
+        if (inputValue == 'b0)
+            state <= FINISH;
+        else if (inputValue == 'hffffffff)
         begin
-            state <= COMPUTE;
-            count <= 0;
+            t <= t - 1;
+            state <= PRE_BACKWD;
         end
         else
-            count <= next_count;
-    endrule : precompute
+            state <= INPUT_FWD;
+        inputData <= inputValue;
+        inputPos <= inputPos + 1;
+    endrule : input_read
 
-    rule decode (state == COMPUTE);
-        // $display("%d %d %d", i, count, t);
-        let inp = readFileInput.sub(t);
-        let j = count;
+    rule input_fwd_t0 (state == INPUT_FWD && t==0);
+        FP32 a_0j  = unpack(readFileA.sub(j));
+        FP32 b_jo1 = unpack(readFileB.sub(j*m + inputData - 1));
+        probab[0][j] <= adder(a_0j, b_jo1);
+        //$display("FP32Add: %08h + %08h = %08h", a_0j, b_jo1, adder(a_0j, b_jo1));
+        //$display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
+        bt[0][j] <= 0;
+        // $display("bt write %d %d %d", 0, j, 0);
 
-        let val = v_states[t-1][i] + readFileA.sub(i*(fromMaybe(10, n)+1) + count) + readFileB.sub(count*fromMaybe(10, n) + inp - 1);
-
-        if (i == 0 || val > v_states[t][j])
+        if (j + 1 >= n)
         begin
-            v_states[t][j] <= val;
-            backtrack[t][j] <= i + 1;
-            best_v_state <= val;
-            best_v_idx <= i + 1;
+            j <= 0;
+            t <= 1;
+            state <= INPUT_RD;
         end
+        else
+            j <= j + 1;
+    endrule : input_fwd_t0
 
+    rule input_fwd_t (state == INPUT_FWD && t > 0);
+        let temp;
+        let prob;
+        let max_value_curr = max_val;
+        let max_state_curr = max_state;
+        if (t[0] == 0)
+        begin
+            temp = 'b0;
+            prob = 'b1;
+        end
+        else
+        begin
+            temp = 'b1;
+            prob = 'b0;
+        end
+        FP32 a_ij = unpack(readFileA.sub((i+1)*n + j));
+        FP32 b_jot = unpack(readFileB.sub(j*m + inputData - 1));
+        let value = adder(adder(probab[prob][i], a_ij), b_jot);
+        //$display("%08h = %08h + %08h + %08h", value, probab[prob][i], a_ij, b_jot);
+        //$display("CMP: %08h %08h %b", value, max_value_curr, isGreaterThan(value, max_value_curr));
+        if (i == 0 || isGreaterThan(value, max_value_curr))
+        begin
+            max_value_curr = value;
+            max_val <= value;
+            max_state <= i;
+            max_state_curr = i;
+        end
         let next_i = i + 1;
         let next_j = j + 1;
         let next_t = t + 1;
 
-        if (next_i >= fromMaybe(10, n))
+        if (next_i >= n)
         begin
             i <= 0;
-            if (next_j >= fromMaybe(10, n))
+            probab[temp][j] <= max_value_curr;
+            // $display("probab %d %d %08h", t, j, max_value_curr);
+            bt[t][j] <= max_state_curr + 1;
+            // $display("bt write %d %d %d", t, j, max_state + 1);
+            if (next_j >= n)
             begin
-                count <= 0;
-                if (t >= 10 || inp == 0)
+                j <= 0;
+                if (next_t >= 40)
                 begin
-                    t <= t - 1;
-                    state <= POST_COMPUTE;
+                    $display("t overflow");
+                    state <= FINISH; // handle better
                 end
                 else
-                    t <= next_t;
+                begin
+                    t <= t + 1;
+                    state <= INPUT_RD;
+                end
             end
             else
-                count <= next_j;
+                j <= j + 1;
         end
         else
-            i <= next_i;
+            i <= i + 1;
 
-    endrule : decode
+    endrule : input_fwd_t
 
-    rule postcompute (state == POST_COMPUTE && t > 0);
-        path[t] <= best_v_idx;
-        best_v_idx <= backtrack[t+1][best_v_idx - 1];
-        t <= t - 1;
-        if (t - 1 <= 0)
-            state <= COMPLETE;
-    endrule : postcompute
+    rule pre_backwd (state == PRE_BACKWD);
+        let prob = t[0];
+        let value = probab[prob][i];
+        let max_state_curr = max_state;
 
-    rule disp (state == COMPLETE);
-        $display("%d", path[t]);
-        t <= t + 1;
-        if (t >= 9)
+        if (i == 0 || isGreaterThan(value, max_val))
         begin
-            $display("%d", best_v_state);
-            $finish(0);
+            max_val <= value;
+            max_state <= i;
+            max_state_curr = i;
+            // $display("found next best: %08h %08h %d", value, max_val, i);
         end
-        
-    endrule : disp
-    
+
+        if (i + 1 >= n)
+        begin
+            max_t <= t + 1;
+            path[t] <= max_state_curr + 1;
+            // $display("path write: %d %d", t, max_state_curr + 1);
+            i <= 0;
+            t <= t - 1;
+            state <= BACKWD;
+        end
+        else
+            i <= i + 1;
+    endrule : pre_backwd
+
+    rule backwd (state == BACKWD);
+        path[t] <= bt[t+1][path[t+1] - 1];
+        // $display("bt read %d %d %d", t + 1, path[t + 1], bt[t+1][path[t+1]]);
+        // $display("path write: %d %d", t, bt[t+1][path[t+1]]);
+
+        if (0 >= t)
+        begin
+            t <= 0;
+            state <= FLUSH;
+        end
+        else
+            t <= t - 1;
+    endrule : backwd
+
+    rule flsh (state == FLUSH && t < max_t);
+        $display("%08h", path[t]);
+        t <= t + 1;
+    endrule : flsh
+
+    rule flush_maxprob (state == FLUSH && t >= max_t);
+        $display("%08h", max_val);
+        $display("%08h", 'hffffffff);
+        t <= 0;
+        state <= INPUT_RD;
+    endrule : flush_maxprob
+
+    rule finish (state == FINISH);
+        $display("%08h", 0);
+        $finish(0);
+    endrule : finish
+
+    // rule print_state;
+    //     $display("STATE: %s", stateToString(state));
+    //     $display("t: %d", t);
+    //     $display("i: %d", i);
+    //     $display("j: %d", j);
+    // endrule : print_state
+
 endmodule : mkViterbi
 
 endpackage : basic
