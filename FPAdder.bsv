@@ -27,39 +27,83 @@ function FP32 adder(FP32 a, FP32 b);
     if (a.exponent >= b.exponent)
     begin
         let dexp = a.exponent - b.exponent;
-        Bit#(25) bmantissa = {'b01, b.mantissa};
-        bmantissa = bmantissa >> dexp;
-        Bit#(25) amantissa = {'b01, a.mantissa};
-        Bit#(25) smantissa = amantissa + bmantissa;
-        if (smantissa[24] == 1)
-        begin
-            out.mantissa = smantissa[23:1];
-            out.exponent = a.exponent + 1;
+
+        // 1.hidden + mantissa + 3 extra bits for GRS
+        Bit#(27) amant = {'b1, a.mantissa, 3'b000};
+        Bit#(27) bmant = {'b1, b.mantissa, 3'b000} >> dexp;
+
+        Bit#(28) sum = zeroExtend(amant) + zeroExtend(bmant);
+
+        // Normalize
+        Bit#(27) norm;
+        Bit#(8)  expn = a.exponent;
+        if (sum[27] == 1) begin
+            norm = sum[27:1];          // shift right by 1
+            expn = a.exponent + 1;
+        end else begin
+            norm = sum[26:0];
         end
-        else if (smantissa[23] == 1)
-        begin
-            out.mantissa = smantissa[22:0];
-            out.exponent = a.exponent;
+
+        // Extract mantissa & GRS
+        Bit#(23) mant_main = norm[25:3];
+        Bool  guard = unpack(norm[2]);
+        Bool  roundb = unpack(norm[1]);
+        Bool  sticky = unpack(|norm[0]);
+
+        // Round to nearest even
+        Bit#(25) mant_ext = zeroExtend(mant_main);
+        if (guard && (roundb || sticky || unpack(mant_main[0])))
+            mant_ext = mant_ext + 1;
+
+        // Check overflow from rounding
+        if (mant_ext[23] == 1 && mant_ext[24] == 1) begin
+            out.mantissa = mant_ext[23:1];
+            out.exponent = expn + 1;
+        end else begin
+            out.mantissa = mant_ext[22:0];
+            out.exponent = expn;
         end
+
+        out.sign = a.sign;
     end
-    else if (a.exponent < b.exponent)
+    else
     begin
         let dexp = b.exponent - a.exponent;
-        Bit#(25) bmantissa = {'b01, a.mantissa};
-        bmantissa = bmantissa >> dexp;
-        Bit#(25) amantissa = {'b01, b.mantissa};
-        Bit#(25) smantissa = amantissa + bmantissa;
-        if (smantissa[24] == 1)
-        begin
-            out.mantissa = smantissa[23:1];
-            out.exponent = b.exponent + 1;
+
+        Bit#(27) amant = {'b1, a.mantissa, 3'b000} >> dexp;
+        Bit#(27) bmant = {'b1, b.mantissa, 3'b000};
+
+        Bit#(28) sum = zeroExtend(amant) + zeroExtend(bmant);
+
+        Bit#(27) norm;
+        Bit#(8)  expn = b.exponent;
+        if (sum[27] == 1) begin
+            norm = sum[27:1];
+            expn = b.exponent + 1;
+        end else begin
+            norm = sum[26:0];
         end
-        else if (smantissa[23] == 1)
-        begin
-            out.mantissa = smantissa[22:0];
-            out.exponent = b.exponent;
+
+        Bit#(23) mant_main = norm[25:3];
+        Bool  guard = unpack(norm[2]);
+        Bool  roundb = unpack(norm[1]);
+        Bool  sticky = unpack(|norm[0]);
+
+        Bit#(25) mant_ext = zeroExtend(mant_main);
+        if (guard && (roundb || sticky || unpack(mant_main[0])))
+            mant_ext = mant_ext + 1;
+
+        if (mant_ext[23] == 1 && mant_ext[24] == 1) begin
+            out.mantissa = mant_ext[23:1];
+            out.exponent = expn + 1;
+        end else begin
+            out.mantissa = mant_ext[22:0];
+            out.exponent = expn;
         end
+
+        out.sign = b.sign;
     end
+   
     return out;
 endfunction: adder
 
