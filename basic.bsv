@@ -4,6 +4,7 @@ import RegFile :: *;
 import Vector :: *;
 import DReg :: *;
 import FPAdder :: *;
+import fileio:: *;
 
 typedef enum {SETUP, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
 
@@ -20,10 +21,7 @@ function String stateToString(STATE s);
 endfunction
 
 module mkViterbi (Empty);
-    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad("./test-cases/huge/N_huge.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad("./test-cases/huge/A_huge.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad("./test-cases/huge/B_huge.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileInput         <- mkRegFileFullLoad("./test-cases/huge/input_huge.dat");
+    Ifc_fileio fileiohandler                           <- mkFileIOHandler();
     Reg#(Bit#(32)) n                                   <- mkRegU;
     Reg#(Bit#(32)) m                                   <- mkRegU;
     Reg#(Bit#(32)) inputPos                            <- mkReg(0);
@@ -40,13 +38,18 @@ module mkViterbi (Empty);
     Reg#(Vector#(40, Bit#(32))) path                   <- mkReg(newVector);
 
     rule setup (state == SETUP);
-        n <= readFileN.sub('b0);
-        m <= readFileN.sub('b1);
+        n <= fileiohandler.inputPortA(N, 'b0);
+        m <= fileiohandler.inputPortB(N, 'b1);
         state <= INPUT_RD;
     endrule : setup
 
     rule input_read (state == INPUT_RD);
-        let inputValue = readFileInput.sub(inputPos);
+        let inputValue = fileiohandler.inputPortA(I, inputPos);
+        if (j == 1)
+        begin
+            fileiohandler.outputPort('hffffffff);
+            j <= 0;
+        end
         if (inputValue == 'b0)
             state <= FINISH;
         else if (inputValue == 'hffffffff)
@@ -61,8 +64,8 @@ module mkViterbi (Empty);
     endrule : input_read
 
     rule input_fwd_t0 (state == INPUT_FWD && t==0);
-        FP32 a_0j  = unpack(readFileA.sub(j));
-        FP32 b_jo1 = unpack(readFileB.sub(j*m + inputData - 1));
+        FP32 a_0j  = unpack(fileiohandler.inputPortA(A, j));
+        FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, j*m + inputData - 1));
         probab[0][j] <= adder(a_0j, b_jo1);
         // $display("FP32Add: %08h + %08h = %08h", a_0j, b_jo1, adder(a_0j, b_jo1));
         // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
@@ -94,8 +97,8 @@ module mkViterbi (Empty);
             temp = 'b1;
             prob = 'b0;
         end
-        FP32 a_ij = unpack(readFileA.sub((i+1)*n + j));
-        FP32 b_jot = unpack(readFileB.sub(j*m + inputData - 1));
+        FP32 a_ij = unpack(fileiohandler.inputPortA(A, (i+1)*n + j));
+        FP32 b_jot = unpack(fileiohandler.inputPortB(B, j*m + inputData - 1));
         let value = adder(adder(probab[prob][i], a_ij), b_jot);
         // $display("%08h = %08h + %08h + %08h", value, probab[prob][i], a_ij, b_jot);
         // $display("CMP: %08h %08h %b", value, max_value_curr, isGreaterThan(value, max_value_curr));
@@ -180,19 +183,23 @@ module mkViterbi (Empty);
     endrule : backwd
 
     rule flsh (state == FLUSH && t < max_t);
-        $display("%08h", path[t]);
+        // $display("%08h", path[t]);
+        fileiohandler.outputPort(path[t]);
         t <= t + 1;
     endrule : flsh
 
     rule flush_maxprob (state == FLUSH && t >= max_t);
-        $display("%08h", max_val);
-        $display("%08h", 'hffffffff);
+        // $display("%08h", max_val); // fix this later
+        fileiohandler.outputPort(pack(max_val));
+        // $display("%08h", 'hffffffff);
         t <= 0;
+        j <= 1;
         state <= INPUT_RD;
     endrule : flush_maxprob
 
     rule finish (state == FINISH);
-        $display("%08h", 0);
+        // $display("%08h", 0);
+        fileiohandler.outputPort(0);
         $finish(0);
     endrule : finish
 
