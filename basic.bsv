@@ -4,22 +4,22 @@ import RegFile :: *;
 import Vector :: *;
 import DReg :: *;
 import FPAdder :: *;
-import fileio:: *;
+// import fileio:: *;
 
 typedef enum {IDLE, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
 
-function String stateToString(STATE s);
-    case (s)
-        IDLE:       return "IDLE";
-        // SETUP:      return "SETUP";
-        INPUT_RD:   return "INPUT_RD";
-        INPUT_FWD:  return "INPUT_FWD";
-        PRE_BACKWD: return "PRE_BACKWD";
-        BACKWD:     return "BACKWD";
-        FLUSH:      return "FLUSH";
-        FINISH:     return "FINISH";
-    endcase
-endfunction
+// function String stateToString(STATE s);
+//     case (s)
+//         IDLE:       return "IDLE";
+//         // SETUP:      return "SETUP";
+//         INPUT_RD:   return "INPUT_RD";
+//         INPUT_FWD:  return "INPUT_FWD";
+//         PRE_BACKWD: return "PRE_BACKWD";
+//         BACKWD:     return "BACKWD";
+//         FLUSH:      return "FLUSH";
+//         FINISH:     return "FINISH";
+//     endcase
+// endfunction
 
 interface Ifc_viterbi;
     method Bool   isDone();
@@ -29,7 +29,14 @@ endinterface : Ifc_viterbi
 (* synthesize *)
 
 module mkViterbi (Ifc_viterbi);
-    Ifc_fileio fileiohandler                           <- mkFileIOHandler();
+    // Ifc_fileio fileiohandler                           <- mkFileIOHandler();
+    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad(`N_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad(`A_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad(`B_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileI             <- mkRegFileFullLoad(`I_FILENAME);
+    Reg#(Bool)                   isOutputReady         <- mkReg(False);
+    Reg#(File)                   outputFile            <- mkReg(InvalidFile);
+
     Reg#(Bit#(32)) n                                   <- mkRegU;
     Reg#(Bit#(32)) m                                   <- mkRegU;
     Reg#(Bit#(32)) inputPos                            <- mkReg(0);
@@ -45,11 +52,26 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Bit#(32)) max_state                           <- mkRegU;
     Reg#(Vector#(40, Bit#(32))) path                   <- mkReg(newVector);
 
+    rule openFile (!isOutputReady);
+        // let f <- $fopen(`O_FILENAME, "w");
+        // if (f != InvalidFile) begin
+        //     outputFile <= f;
+        //     isOutputReady <= True;
+            // $display("Success: Opened file: %s", `O_FILENAME);
+        // end
+        // else begin
+            // $display("Error: Could not open file: %s", `O_FILENAME);
+        //     $finish(0);
+        // end
+    endrule
+
     rule input_read (state == INPUT_RD);
-        let inputValue = fileiohandler.inputPortA(I, inputPos);
+        // let inputValue = fileiohandler.inputPortA(I, inputPos);
+        let inputValue = readFileI.sub(inputPos);
         if (j == 1)
         begin
-            fileiohandler.outputPort('hffffffff);
+            // fileiohandler.outputPort('hffffffff);
+            // $fwrite(outputFile, "%08h\n", 'hffffffff);
             j <= 0;
         end
         if (inputValue == 'b0)
@@ -66,8 +88,8 @@ module mkViterbi (Ifc_viterbi);
     endrule : input_read
 
     rule input_fwd_t0 (state == INPUT_FWD && t==0);
-        FP32 a_0j  = unpack(fileiohandler.inputPortA(A, j));
-        FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, j*m + inputData - 1));
+        FP32 a_0j  = unpack(readFileA.sub(j));
+        FP32 b_jo1 = unpack(readFileB.sub(j*m + inputData - 1));
         probab[0][j] <= adder(a_0j, b_jo1);
         // $display("FP32Add: %08h + %08h = %08h", a_0j, b_jo1, adder(a_0j, b_jo1));
         // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
@@ -99,8 +121,8 @@ module mkViterbi (Ifc_viterbi);
             temp = 'b1;
             prob = 'b0;
         end
-        FP32 a_ij = unpack(fileiohandler.inputPortA(A, (i+1)*n + j));
-        FP32 b_jot = unpack(fileiohandler.inputPortB(B, j*m + inputData - 1));
+        FP32 a_ij = unpack(readFileA.sub((i+1)*n + j));
+        FP32 b_jot = unpack(readFileB.sub(j*m + inputData - 1));
         let value = adder(adder(probab[prob][i], a_ij), b_jot);
         // $display("%08h = %08h + %08h + %08h", value, probab[prob][i], a_ij, b_jot);
         // $display("CMP: %08h %08h %b", value, max_value_curr, isGreaterThan(value, max_value_curr));
@@ -127,7 +149,7 @@ module mkViterbi (Ifc_viterbi);
                 j <= 0;
                 if (next_t >= 40)
                 begin
-                    $display("t overflow");
+                    // $display("t overflow");
                     state <= FINISH; // handle better
                 end
                 else
@@ -186,14 +208,15 @@ module mkViterbi (Ifc_viterbi);
 
     rule flsh (state == FLUSH && t < max_t);
         // $display("%08h", path[t]);
-        fileiohandler.outputPort(path[t]);
+        // fileiohandler.outputPort(path[t]);
+        // $fwrite(outputFile, "%08h\n", path[t]);
         t <= t + 1;
     endrule : flsh
 
     rule flush_maxprob (state == FLUSH && t >= max_t);
         // $display("%08h", max_val); // fix this later
-        fileiohandler.outputPort(pack(max_val));
-        // $display("%08h", 'hffffffff);
+        // fileiohandler.outputPort(pack(max_val));
+        // $fwrite(outputFile, "%08h\n", pack(max_val));
         t <= 0;
         j <= 1;
         state <= INPUT_RD;
@@ -201,7 +224,8 @@ module mkViterbi (Ifc_viterbi);
 
     rule finish (state == FINISH);
         // $display("%08h", 0);
-        fileiohandler.outputPort(0);
+        // fileiohandler.outputPort(0);
+        // $fwrite(outputFile, "%08h", 0);
         // $finish(0);
     endrule : finish
 
@@ -215,8 +239,8 @@ module mkViterbi (Ifc_viterbi);
     method Action start ();
         if (state == IDLE)
         begin
-            n <= fileiohandler.inputPortA(N, 'b0);
-            m <= fileiohandler.inputPortB(N, 'b1);
+            n <= readFileN.sub(0);
+            m <= readFileN.sub(1);
             state <= INPUT_RD;
         end
     endmethod : start
