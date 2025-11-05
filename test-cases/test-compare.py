@@ -42,10 +42,9 @@ def compare_files(ref_path, eval_path, testname, tol=1e-5):
         i += 1
 
     if ok:
-        print(f"TEST {testname}: PASSED")
+        print(f"\033[92mTEST {testname}: PASSED\033[0m")
     else:
-        print(f"TEST {testname}: FAILED")
-
+        print(f"\033[91mTEST {testname}: FAILED\033[0m")
 
     return ok
 
