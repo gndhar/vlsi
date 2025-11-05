@@ -6,11 +6,12 @@ import DReg :: *;
 import FPAdder :: *;
 import fileio:: *;
 
-typedef enum {SETUP, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
+typedef enum {IDLE, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
 
 function String stateToString(STATE s);
     case (s)
-        SETUP:      return "SETUP";
+        IDLE:       return "IDLE";
+        // SETUP:      return "SETUP";
         INPUT_RD:   return "INPUT_RD";
         INPUT_FWD:  return "INPUT_FWD";
         PRE_BACKWD: return "PRE_BACKWD";
@@ -20,13 +21,20 @@ function String stateToString(STATE s);
     endcase
 endfunction
 
-module mkViterbi (Empty);
+interface Ifc_viterbi;
+    method Bool   isDone();
+    method Action start();
+endinterface : Ifc_viterbi
+
+(* synthesize *)
+
+module mkViterbi (Ifc_viterbi);
     Ifc_fileio fileiohandler                           <- mkFileIOHandler();
     Reg#(Bit#(32)) n                                   <- mkRegU;
     Reg#(Bit#(32)) m                                   <- mkRegU;
     Reg#(Bit#(32)) inputPos                            <- mkReg(0);
     Reg#(Bit#(32)) inputData                           <- mkRegU;
-    Reg#(STATE) state                                  <- mkReg(SETUP);
+    Reg#(STATE) state                                  <- mkReg(IDLE);
     Reg#(Bit#(32)) t                                   <- mkReg(0);
     Reg#(Bit#(32)) max_t                               <- mkReg(0);
     Reg#(Bit#(32)) i                                   <- mkReg(0);
@@ -36,12 +44,6 @@ module mkViterbi (Empty);
     Reg#(FP32) max_val                                 <- mkRegU;
     Reg#(Bit#(32)) max_state                           <- mkRegU;
     Reg#(Vector#(40, Bit#(32))) path                   <- mkReg(newVector);
-
-    rule setup (state == SETUP);
-        n <= fileiohandler.inputPortA(N, 'b0);
-        m <= fileiohandler.inputPortB(N, 'b1);
-        state <= INPUT_RD;
-    endrule : setup
 
     rule input_read (state == INPUT_RD);
         let inputValue = fileiohandler.inputPortA(I, inputPos);
@@ -200,7 +202,7 @@ module mkViterbi (Empty);
     rule finish (state == FINISH);
         // $display("%08h", 0);
         fileiohandler.outputPort(0);
-        $finish(0);
+        // $finish(0);
     endrule : finish
 
     // rule print_state;
@@ -210,6 +212,30 @@ module mkViterbi (Empty);
     //     $display("j: %d", j);
     // endrule : print_state
 
+    method Action start ();
+        n <= fileiohandler.inputPortA(N, 'b0);
+        m <= fileiohandler.inputPortB(N, 'b1);
+        state <= INPUT_RD;
+    endmethod : start
+
+    method Bool isDone ();
+        return state == FINISH;
+    endmethod : isDone
+
 endmodule : mkViterbi
+
+module mkViterbi_tb (Empty);
+    Ifc_viterbi viterbi <- mkViterbi;
+    Reg#(Bool) state   <- mkReg(True);
+
+    rule start_testing (state);
+        viterbi.start();
+        state <= False;
+    endrule : start_testing
+
+    rule finish (!state && viterbi.isDone());
+        $finish(0);
+    endrule : finish
+endmodule : mkViterbi_tb
 
 endpackage : basic

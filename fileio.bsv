@@ -2,6 +2,11 @@ package fileio;
 
 import RegFile :: *;
 
+// `define N_FILENAME "./test-cases/small/N_small.dat"
+// `define A_FILENAME "./test-cases/small/A_small.dat"
+// `define B_FILENAME "./test-cases/small/B_small.dat"
+// `define I_FILENAME "./test-cases/small/input_small.dat"
+
 typedef enum {N, A, B, I} FILETYPE deriving (Bits, Eq, Bounded);
 
 interface Ifc_fileio;
@@ -11,10 +16,10 @@ interface Ifc_fileio;
 endinterface : Ifc_fileio
 
 module mkFileIOHandler (Ifc_fileio);
-    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad("./test-cases/small/N_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad("./test-cases/small/A_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad("./test-cases/small/B_small.dat");
-    RegFile#(Bit#(32), Bit#(32)) readFileI             <- mkRegFileFullLoad("./test-cases/small/input_small.dat");
+    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad(`N_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad(`A_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad(`B_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileI             <- mkRegFileFullLoad(`I_FILENAME);
     Reg#(Bool)                   isOutputReady         <- mkReg(False);
     Reg#(File)                   outputFile            <- mkReg(InvalidFile);
 
