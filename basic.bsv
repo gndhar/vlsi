@@ -6,20 +6,23 @@ import DReg :: *;
 import FPAdder :: *;
 import fileio:: *;
 
+`define MAX_T 40
+`define MAX_N 32
+
 typedef enum {IDLE, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
 
-function String stateToString(STATE s);
-    case (s)
-        IDLE:       return "IDLE";
-        // SETUP:      return "SETUP";
-        INPUT_RD:   return "INPUT_RD";
-        INPUT_FWD:  return "INPUT_FWD";
-        PRE_BACKWD: return "PRE_BACKWD";
-        BACKWD:     return "BACKWD";
-        FLUSH:      return "FLUSH";
-        FINISH:     return "FINISH";
-    endcase
-endfunction
+// function String stateToString(STATE s);
+//     case (s)
+//         IDLE:       return "IDLE";
+//         // SETUP:      return "SETUP";
+//         INPUT_RD:   return "INPUT_RD";
+//         INPUT_FWD:  return "INPUT_FWD";
+//         PRE_BACKWD: return "PRE_BACKWD";
+//         BACKWD:     return "BACKWD";
+//         FLUSH:      return "FLUSH";
+//         FINISH:     return "FINISH";
+//     endcase
+// endfunction
 
 interface Ifc_viterbi;
     method Bool   isDone();
@@ -29,21 +32,21 @@ endinterface : Ifc_viterbi
 (* synthesize *)
 
 module mkViterbi (Ifc_viterbi);
-    Ifc_fileio fileiohandler                           <- mkFileIOHandler();
-    Reg#(Bit#(32)) n                                   <- mkRegU;
-    Reg#(Bit#(32)) m                                   <- mkRegU;
-    Reg#(Bit#(32)) inputPos                            <- mkReg(0);
-    Reg#(Bit#(32)) inputData                           <- mkRegU;
-    Reg#(STATE) state                                  <- mkReg(IDLE);
-    Reg#(Bit#(32)) t                                   <- mkReg(0);
-    Reg#(Bit#(32)) max_t                               <- mkReg(0);
-    Reg#(Bit#(32)) i                                   <- mkReg(0);
-    Reg#(Bit#(32)) j                                   <- mkReg(0);
-    Reg#(Vector#(2, Vector#(32, FP32))) probab         <- mkReg(newVector);
-    Reg#(Vector#(40, Vector#(32, Bit#(32)))) bt        <- mkReg(newVector);
-    Reg#(FP32) max_val                                 <- mkRegU;
-    Reg#(Bit#(32)) max_state                           <- mkRegU;
-    Reg#(Vector#(40, Bit#(32))) path                   <- mkReg(newVector);
+    Ifc_fileio fileiohandler                            <- mkFileIOHandler();
+    Reg#(Bit#(32)) n                                    <- mkRegU;
+    Reg#(Bit#(32)) m                                    <- mkRegU;
+    Reg#(Bit#(32)) inputPos                             <- mkReg(0);
+    Reg#(Bit#(32)) inputData                            <- mkRegU;
+    Reg#(STATE) state                                   <- mkReg(IDLE);
+    Reg#(Bit#(32)) t                                    <- mkReg(0);
+    Reg#(Bit#(32)) max_t                                <- mkReg(0);
+    Reg#(Bit#(32)) i                                    <- mkReg(0);
+    Reg#(Bit#(32)) j                                    <- mkReg(0);
+    Reg#(Vector#(2, Vector#(`MAX_N, FP32))) probab      <- mkReg(newVector);
+    Reg#(Vector#(`MAX_T, Vector#(`MAX_N, Bit#(32)))) bt <- mkReg(newVector);
+    Reg#(FP32) max_val                                  <- mkRegU;
+    Reg#(Bit#(32)) max_state                            <- mkRegU;
+    Reg#(Vector#(`MAX_T, Bit#(32))) path                <- mkReg(newVector);
 
     rule input_read (state == INPUT_RD);
         let inputValue = fileiohandler.inputPortA(I, inputPos);
@@ -125,7 +128,7 @@ module mkViterbi (Ifc_viterbi);
             if (next_j >= n)
             begin
                 j <= 0;
-                if (next_t >= 40)
+                if (next_t >= `MAX_T)
                 begin
                     $display("t overflow");
                     state <= FINISH; // handle better
