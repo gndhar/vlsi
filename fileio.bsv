@@ -15,6 +15,8 @@ interface Ifc_fileio;
     method Action   outputPort(Bit#(32) data);
 endinterface : Ifc_fileio
 
+(* synthesize *)
+
 module mkFileIOHandler (Ifc_fileio);
     RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad(`N_FILENAME);
     RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad(`A_FILENAME);
@@ -24,14 +26,14 @@ module mkFileIOHandler (Ifc_fileio);
     Reg#(File)                   outputFile            <- mkReg(InvalidFile);
 
     rule openFile (!isOutputReady);
-        let f <- $fopen("output.dat", "w");
+        let f <- $fopen(`O_FILENAME, "w");
         if (f != InvalidFile) begin
             outputFile <= f;
             isOutputReady <= True;
-            $display("Opened output.dat successfully!");
+            $display("Success: Opened file: %s", `O_FILENAME);
         end
         else begin
-            $display("Error: Could not open output.dat");
+            $display("Error: Could not open file: %s", `O_FILENAME);
             $finish(0);
         end
     endrule

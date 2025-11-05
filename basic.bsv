@@ -213,9 +213,12 @@ module mkViterbi (Ifc_viterbi);
     // endrule : print_state
 
     method Action start ();
-        n <= fileiohandler.inputPortA(N, 'b0);
-        m <= fileiohandler.inputPortB(N, 'b1);
-        state <= INPUT_RD;
+        if (state == IDLE)
+        begin
+            n <= fileiohandler.inputPortA(N, 'b0);
+            m <= fileiohandler.inputPortB(N, 'b1);
+            state <= INPUT_RD;
+        end
     endmethod : start
 
     method Bool isDone ();
@@ -226,14 +229,18 @@ endmodule : mkViterbi
 
 module mkViterbi_tb (Empty);
     Ifc_viterbi viterbi <- mkViterbi;
-    Reg#(Bool) state   <- mkReg(True);
+    Reg#(Bit#(2)) state <- mkReg(0);
 
-    rule start_testing (state);
+    rule start_testing (state == 0);
         viterbi.start();
-        state <= False;
+        state <= 1;
     endrule : start_testing
 
-    rule finish (!state && viterbi.isDone());
+    rule await (state == 1 && viterbi.isDone());
+        state <= 2;
+    endrule : await
+
+    rule finish (state == 2);
         $finish(0);
     endrule : finish
 endmodule : mkViterbi_tb

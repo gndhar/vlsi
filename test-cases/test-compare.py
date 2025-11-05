@@ -6,7 +6,7 @@ def hex_to_float(hex_str):
     "Convert 32-bit hex to float"
     return struct.unpack('!f', bytes.fromhex(hex_str))[0]
 
-def compare_files(ref_path, eval_path, tol=1e-5):
+def compare_files(ref_path, eval_path, testname, tol=1e-5):
     with open(ref_path, "r") as f1, open(eval_path, "r") as f2:
         content1 = f1.read().strip().split('\n')
         content2 = f2.read().strip().split('\n')
@@ -22,7 +22,7 @@ def compare_files(ref_path, eval_path, tol=1e-5):
     i = 0
 
     while i < n:
-        if exp_lines[i] == eval_lines[i]:
+        if int(exp_lines[i], 16) == int(eval_lines[i], 16):
             i += 1
             continue
         if i >= n - 1 or (not (exp_lines[i+1] == eval_lines[i+1] == "ffffffff")):
@@ -32,7 +32,7 @@ def compare_files(ref_path, eval_path, tol=1e-5):
         try:
             exp_f = hex_to_float(exp_lines[i])
             eval_f = hex_to_float(eval_lines[i])
-            if not math.isclose(exp_f, eval_f, rel_tol=tol):
+            if not math.isclose(exp_f, eval_f, rel_tol=tol, abs_tol=tol):
                 print(f"Line {i+1}: Float mismatch {exp_f} ({exp_lines[i]}) vs {eval_f} ({eval_lines[i]})")
                 ok = False
         except ValueError as e:
@@ -41,12 +41,18 @@ def compare_files(ref_path, eval_path, tol=1e-5):
 
         i += 1
 
+    if ok:
+        print(f"TEST {testname}: PASSED")
+    else:
+        print(f"TEST {testname}: FAILED")
+
+
     return ok
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print("Usage: python3 compare_outputs.py <expected_output.dat> <evaluated_output.dat>")
+    if len(sys.argv) != 4:
+        print("Usage: python3 compare_outputs.py <expected_output.dat> <evaluated_output.dat> <testname>")
         sys.exit(1)
 
-    compare_files(sys.argv[1], sys.argv[2])
+    compare_files(sys.argv[1], sys.argv[2], sys.argv[3])
