@@ -10,7 +10,7 @@ import fileio:: *;
 `define MAX_N      32
 `define MAX_BSPACE 10
 
-typedef enum {IDLE, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
+typedef enum {IDLE, INPUT_RD, INPUT_FWD_1, INPUT_FWD_2, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
 
 // function String stateToString(STATE s);
 //     case (s)
@@ -65,6 +65,7 @@ module mkViterbi (Ifc_viterbi);
     Reg#(FP32) max_val                                  <- mkRegU;
     Reg#(Bit#(`MAX_BSPACE)) max_state                   <- mkRegU;
     Reg#(Vector#(`MAX_T, Bit#(`MAX_BSPACE))) path       <- mkReg(newVector);
+    Ifc_adder adder_module                              <- mkAdder;
 
     rule input_read (state == INPUT_RD);
         let inputValue = fileiohandler.inputPortA(I, {'b0, inputPos});
@@ -81,15 +82,15 @@ module mkViterbi (Ifc_viterbi);
             state <= PRE_BACKWD;
         end
         else
-            state <= INPUT_FWD;
+            state <= INPUT_FWD_1;
         inputData <= inputValue;
         inputPos <= inputPos + 1;
     endrule : input_read
 
-    rule input_fwd_t0 (state == INPUT_FWD && t==0);
+    rule input_fwd_t0 (state == INPUT_FWD_1 && t==0);
         FP32 a_0j  = unpack(fileiohandler.inputPortA(A, {'b0, j}));
         FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, {'b0, j*m + inputData[9:0] - 1}));
-        probab[0][j] <= adder(a_0j, b_jo1);
+        probab[0][j] <= adder_module.getAddition(a_0j, b_jo1);
         // $display("FP32Add: %08h + %08h = %08h", a_0j, b_jo1, adder(a_0j, b_jo1));
         // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
         // bt[0][j] <= 0;
@@ -106,11 +107,9 @@ module mkViterbi (Ifc_viterbi);
             j <= j + 1;
     endrule : input_fwd_t0
 
-    rule input_fwd_t (state == INPUT_FWD && t > 0);
+    rule input_fwd_t_1 (state == INPUT_FWD_1 && t > 0);
         let temp;
         let prob;
-        let max_value_curr = max_val;
-        let max_state_curr = max_state;
         if (t[0] == 0)
         begin
             temp = 'b0;
@@ -122,17 +121,20 @@ module mkViterbi (Ifc_viterbi);
             prob = 'b0;
         end
         FP32 a_ij = unpack(fileiohandler.inputPortA(A, {'b0, (i+1)*n + j}));
-        FP32 b_jot = unpack(fileiohandler.inputPortB(B, {'b0, (j*m + inputData[9:0] - 1)}));
-        let value = adder(adder(probab[prob][i], a_ij), b_jot);
+        let value = adder_module.getAddition(probab[prob][i], a_ij);
         // $display("%08h = %08h + %08h + %08h", value, probab[prob][i], a_ij, b_jot);
         // $display("CMP: %08h %08h %b", value, max_value_curr, isGreaterThan(value, max_value_curr));
-        if (i == 0 || isGreaterThan(value, max_value_curr))
+        if (i == 0 || isGreaterThan(value, max_val))
         begin
-            max_value_curr = value;
             max_val <= value;
             max_state <= i;
-            max_state_curr = i;
         end
+
+        state <= INPUT_FWD_2;
+
+    endrule : input_fwd_t_1
+
+    rule input_fwd_t_2 (state == INPUT_FWD_2 && t > 0);
         let next_i = i + 1;
         let next_j = j + 1;
         let next_t = t + 1;
@@ -140,11 +142,13 @@ module mkViterbi (Ifc_viterbi);
         if (next_i >= n)
         begin
             i <= 0;
-            probab[temp][j] <= max_value_curr;
+            FP32 b_jot = unpack(fileiohandler.inputPortB(B, {'b0, (j*m + inputData[9:0] - 1)}));
+            let temp = t[0];
+            probab[temp][j] <= adder_module.getAddition(max_val, b_jot);
             // $display("probab %d %d %08h", t, j, max_value_curr);
             // bt[t][j] <= max_state_curr + 1;
             Bit#(10) btWriteLoc = (t * `MAX_T + j)[9:0];
-            bt.write(btWriteLoc, {'b0, max_state_curr + 1});
+            bt.write(btWriteLoc, {'b0, max_state + 1});
             // $display("bt write %d %d %d", t, j, max_state + 1);
             if (next_j >= n)
             begin
@@ -156,17 +160,23 @@ module mkViterbi (Ifc_viterbi);
                 end
                 else
                 begin
-                    t <= t + 1;
+                    t <= next_t;
                     state <= INPUT_RD;
                 end
             end
             else
-                j <= j + 1;
+            begin
+                j <= next_j;
+                state <= INPUT_FWD_1;
+            end
         end
         else
-            i <= i + 1;
+        begin
+            i <= next_i;
+            state <= INPUT_FWD_1;
+        end
 
-    endrule : input_fwd_t
+    endrule : input_fwd_t_2
 
     rule pre_backwd (state == PRE_BACKWD);
         let prob = t[0];

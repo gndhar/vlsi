@@ -6,23 +6,28 @@ typedef struct {
     Bit#(23) mantissa;
 } FP32 deriving(Bits, Eq);
 
+interface Ifc_adder;
+    method FP32 getAddition(FP32 a, FP32 b);
+endinterface : Ifc_adder
+
+module mkAdder(Ifc_adder);
+    method FP32 getAddition(FP32 a, FP32 b);
+        return adder(a, b);
+    endmethod : getAddition
+endmodule : mkAdder
+
+interface Ifc_greater;
+    method Bool isGreater(FP32 value, FP32 target);
+endinterface : Ifc_greater
+
+module mkGreater(Ifc_greater);
+    method Bool isGreater(FP32 value, FP32 target);
+        return isGreaterThan(value, target);
+    endmethod : isGreater
+endmodule : mkGreater
+
 function FP32 adder(FP32 a, FP32 b);
-    FP32 out = FP32{sign: 0, exponent: 'b1, mantissa: 'b01};
-    let isAddition = a.sign == b.sign;
-    if (!isAddition)
-    begin
-    if (a.exponent > b.exponent)
-        out.sign = a.sign;
-    else if (a.exponent < b.exponent)
-        out.sign = b.sign;
-    else if (a.mantissa > b.mantissa)
-        out.sign = a.sign;
-    else if (a.mantissa < b.mantissa)
-        out.sign = b.sign;
-    else
-        out.sign = 0;
-    end
-    else out.sign = a.sign;
+    FP32 out = FP32{sign: a.sign, exponent: 'b1, mantissa: 'b01};
 
     if (a.exponent >= b.exponent)
     begin
