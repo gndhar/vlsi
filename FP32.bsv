@@ -1,4 +1,4 @@
-package FPAdder;
+package FP32;
 
 typedef struct {
     Bit#(1) sign;
@@ -15,16 +15,6 @@ module mkAdder(Ifc_adder);
         return adder(a, b);
     endmethod : getAddition
 endmodule : mkAdder
-
-interface Ifc_greater;
-    method Bool isGreater(FP32 value, FP32 target);
-endinterface : Ifc_greater
-
-module mkGreater(Ifc_greater);
-    method Bool isGreater(FP32 value, FP32 target);
-        return isGreaterThan(value, target);
-    endmethod : isGreater
-endmodule : mkGreater
 
 function FP32 adder(FP32 a, FP32 b);
     FP32 out = FP32{sign: a.sign, exponent: 'b1, mantissa: 'b01};
@@ -112,6 +102,17 @@ function FP32 adder(FP32 a, FP32 b);
     return out;
 endfunction: adder
 
+
+interface Ifc_greater;
+    method Bool isGreater(FP32 value, FP32 target);
+endinterface : Ifc_greater
+
+module mkGreater(Ifc_greater);
+    method Bool isGreater(FP32 value, FP32 target);
+        return isGreaterThan(value, target);
+    endmethod : isGreater
+endmodule : mkGreater
+
 function Bool isGreaterThan(FP32 value, FP32 target);
     let a = False;
     if (value.sign != target.sign)
@@ -151,4 +152,4 @@ module mkAdder_tb (Empty);
     endrule : checkAddition
 endmodule: mkAdder_tb
 
-endpackage
+endpackage : FP32

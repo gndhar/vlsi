@@ -3,7 +3,7 @@ package basic;
 import RegFile :: *;
 import Vector :: *;
 import DReg :: *;
-import FPAdder :: *;
+import FP32 :: *;
 import fileio:: *;
 
 `define MAX_T      32
