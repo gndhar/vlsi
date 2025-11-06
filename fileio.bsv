@@ -18,12 +18,12 @@ endinterface : Ifc_fileio
 (* synthesize *)
 
 module mkFileIOHandler (Ifc_fileio);
-    RegFile#(Bit#(32), Bit#(32)) readFileN             <- mkRegFileFullLoad(`N_FILENAME);
-    RegFile#(Bit#(32), Bit#(32)) readFileA             <- mkRegFileFullLoad(`A_FILENAME);
-    RegFile#(Bit#(32), Bit#(32)) readFileB             <- mkRegFileFullLoad(`B_FILENAME);
-    RegFile#(Bit#(32), Bit#(32)) readFileI             <- mkRegFileFullLoad(`I_FILENAME);
-    Reg#(Bool)                   isOutputReady         <- mkReg(False);
-    Reg#(File)                   outputFile            <- mkReg(InvalidFile);
+    RegFile#(Bit#(32), Bit#(32)) readFileN     <- mkRegFileFullLoad(`N_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileA     <- mkRegFileFullLoad(`A_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileB     <- mkRegFileFullLoad(`B_FILENAME);
+    RegFile#(Bit#(32), Bit#(32)) readFileI     <- mkRegFileFullLoad(`I_FILENAME);
+    Reg#(Bool)                   isOutputReady <- mkReg(False);
+    Reg#(File)                   outputFile    <- mkReg(InvalidFile);
 
     rule openFile (!isOutputReady);
         let f <- $fopen(`O_FILENAME, "w");

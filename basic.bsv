@@ -6,8 +6,9 @@ import DReg :: *;
 import FPAdder :: *;
 import fileio:: *;
 
-`define MAX_T 40
-`define MAX_N 32
+`define MAX_T      32
+`define MAX_N      32
+`define MAX_BSPACE 10
 
 typedef enum {IDLE, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
 
@@ -24,6 +25,23 @@ typedef enum {IDLE, INPUT_RD, INPUT_FWD, PRE_BACKWD, BACKWD, FLUSH, FINISH} STAT
 //     endcase
 // endfunction
 
+interface Memory;
+    method Action    write(Bit#(10) location, Bit#(32) value);
+    method Bit#(32) read(Bit#(10) location);
+endinterface : Memory
+
+module mkMemory(Memory);
+    RegFile#(Bit#(10), Bit#(32)) storage <- mkRegFileFull();
+
+    method Action write(Bit#(10) location, Bit#(32) value);
+        storage.upd(location, value);
+    endmethod : write
+
+    method Bit#(32) read(Bit#(10) location);
+        return storage.sub(location);
+    endmethod : read
+endmodule : mkMemory
+
 interface Ifc_viterbi;
     method Bool   isDone();
     method Action start();
@@ -32,24 +50,24 @@ endinterface : Ifc_viterbi
 (* synthesize *)
 
 module mkViterbi (Ifc_viterbi);
-    Ifc_fileio fileiohandler                            <- mkFileIOHandler();
-    Reg#(Bit#(32)) n                                    <- mkRegU;
-    Reg#(Bit#(32)) m                                    <- mkRegU;
-    Reg#(Bit#(32)) inputPos                             <- mkReg(0);
+    Ifc_fileio fileiohandler                            <- mkFileIOHandler;
+    Reg#(Bit#(`MAX_BSPACE)) n                           <- mkRegU;
+    Reg#(Bit#(`MAX_BSPACE)) m                           <- mkRegU;
+    Reg#(Bit#(`MAX_BSPACE)) inputPos                    <- mkReg(0);
     Reg#(Bit#(32)) inputData                            <- mkRegU;
     Reg#(STATE) state                                   <- mkReg(IDLE);
-    Reg#(Bit#(32)) t                                    <- mkReg(0);
-    Reg#(Bit#(32)) max_t                                <- mkReg(0);
-    Reg#(Bit#(32)) i                                    <- mkReg(0);
-    Reg#(Bit#(32)) j                                    <- mkReg(0);
+    Reg#(Bit#(`MAX_BSPACE)) t                           <- mkReg(0);
+    Reg#(Bit#(`MAX_BSPACE)) max_t                       <- mkReg(0);
+    Reg#(Bit#(`MAX_BSPACE)) i                           <- mkReg(0);
+    Reg#(Bit#(`MAX_BSPACE)) j                           <- mkReg(0);
     Reg#(Vector#(2, Vector#(`MAX_N, FP32))) probab      <- mkReg(newVector);
-    Reg#(Vector#(`MAX_T, Vector#(`MAX_N, Bit#(32)))) bt <- mkReg(newVector);
+    Memory bt                                           <- mkMemory;
     Reg#(FP32) max_val                                  <- mkRegU;
-    Reg#(Bit#(32)) max_state                            <- mkRegU;
-    Reg#(Vector#(`MAX_T, Bit#(32))) path                <- mkReg(newVector);
+    Reg#(Bit#(`MAX_BSPACE)) max_state                   <- mkRegU;
+    Reg#(Vector#(`MAX_T, Bit#(`MAX_BSPACE))) path       <- mkReg(newVector);
 
     rule input_read (state == INPUT_RD);
-        let inputValue = fileiohandler.inputPortA(I, inputPos);
+        let inputValue = fileiohandler.inputPortA(I, {'b0, inputPos});
         if (j == 1)
         begin
             fileiohandler.outputPort('hffffffff);
@@ -69,12 +87,13 @@ module mkViterbi (Ifc_viterbi);
     endrule : input_read
 
     rule input_fwd_t0 (state == INPUT_FWD && t==0);
-        FP32 a_0j  = unpack(fileiohandler.inputPortA(A, j));
-        FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, j*m + inputData - 1));
+        FP32 a_0j  = unpack(fileiohandler.inputPortA(A, {'b0, j}));
+        FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, {'b0, j*m + inputData[9:0] - 1}));
         probab[0][j] <= adder(a_0j, b_jo1);
         // $display("FP32Add: %08h + %08h = %08h", a_0j, b_jo1, adder(a_0j, b_jo1));
         // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
-        bt[0][j] <= 0;
+        // bt[0][j] <= 0;
+        bt.write(j[9:0], 0);
         // $display("bt write %d %d %d", 0, j, 0);
 
         if (j + 1 >= n)
@@ -102,8 +121,8 @@ module mkViterbi (Ifc_viterbi);
             temp = 'b1;
             prob = 'b0;
         end
-        FP32 a_ij = unpack(fileiohandler.inputPortA(A, (i+1)*n + j));
-        FP32 b_jot = unpack(fileiohandler.inputPortB(B, j*m + inputData - 1));
+        FP32 a_ij = unpack(fileiohandler.inputPortA(A, {'b0, (i+1)*n + j}));
+        FP32 b_jot = unpack(fileiohandler.inputPortB(B, {'b0, (j*m + inputData[9:0] - 1)}));
         let value = adder(adder(probab[prob][i], a_ij), b_jot);
         // $display("%08h = %08h + %08h + %08h", value, probab[prob][i], a_ij, b_jot);
         // $display("CMP: %08h %08h %b", value, max_value_curr, isGreaterThan(value, max_value_curr));
@@ -123,14 +142,16 @@ module mkViterbi (Ifc_viterbi);
             i <= 0;
             probab[temp][j] <= max_value_curr;
             // $display("probab %d %d %08h", t, j, max_value_curr);
-            bt[t][j] <= max_state_curr + 1;
+            // bt[t][j] <= max_state_curr + 1;
+            Bit#(10) btWriteLoc = (t * `MAX_T + j)[9:0];
+            bt.write(btWriteLoc, {'b0, max_state_curr + 1});
             // $display("bt write %d %d %d", t, j, max_state + 1);
             if (next_j >= n)
             begin
                 j <= 0;
                 if (next_t >= `MAX_T)
                 begin
-                    $display("t overflow");
+                    // $display("t overflow");
                     state <= FINISH; // handle better
                 end
                 else
@@ -174,7 +195,9 @@ module mkViterbi (Ifc_viterbi);
     endrule : pre_backwd
 
     rule backwd (state == BACKWD);
-        path[t] <= bt[t+1][path[t+1] - 1];
+        let readLoc = ((t + 1) * `MAX_T + path[t+1] - 1)[9:0];
+        path[t] <= bt.read(readLoc)[9:0];
+        // path[t] <= bt[t+1][path[t+1] - 1];
         // $display("bt read %d %d %d", t + 1, path[t + 1], bt[t+1][path[t+1]]);
         // $display("path write: %d %d", t, bt[t+1][path[t+1]]);
 
@@ -189,7 +212,7 @@ module mkViterbi (Ifc_viterbi);
 
     rule flsh (state == FLUSH && t < max_t);
         // $display("%08h", path[t]);
-        fileiohandler.outputPort(path[t]);
+        fileiohandler.outputPort({'b0, path[t]});
         t <= t + 1;
     endrule : flsh
 
@@ -218,8 +241,8 @@ module mkViterbi (Ifc_viterbi);
     method Action start ();
         if (state == IDLE)
         begin
-            n <= fileiohandler.inputPortA(N, 'b0);
-            m <= fileiohandler.inputPortB(N, 'b1);
+            n <= fileiohandler.inputPortA(N, 'b0)[9:0];
+            m <= fileiohandler.inputPortB(N, 'b1)[9:0];
             state <= INPUT_RD;
         end
     endmethod : start
