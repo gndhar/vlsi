@@ -12,6 +12,11 @@ import fileio:: *;
 
 typedef enum {IDLE, INPUT_RD, INPUT_FWD_1, INPUT_FWD_2, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
 
+typedef struct {
+    FILETYPE filetype;
+    Bit#(10) location;
+} IREQTYPE deriving (Bits, Eq);
+
 // function String stateToString(STATE s);
 //     case (s)
 //         IDLE:       return "IDLE";
@@ -27,7 +32,7 @@ typedef enum {IDLE, INPUT_RD, INPUT_FWD_1, INPUT_FWD_2, PRE_BACKWD, BACKWD, FLUS
 
 interface Memory;
     method Action    write(Bit#(10) location, Bit#(32) value);
-    method Bit#(32) read(Bit#(10) location);
+    method Bit#(32)  read(Bit#(10) location);
 endinterface : Memory
 
 module mkMemory(Memory);
@@ -43,13 +48,17 @@ module mkMemory(Memory);
 endmodule : mkMemory
 
 interface Ifc_viterbi;
-    method Bool   isDone();
-    method Action start(Bit#(10) n_, Bit#(10) m_);
+    method Bool      isDone();
+    method Action   start(Bit#(10) n_, Bit#(10) m_);
+    method Maybe#(IREQTYPE) getReq();
+    method Action setReqData(Bit#(32) data);
 endinterface : Ifc_viterbi
 
 (* synthesize *)
 
 module mkViterbi (Ifc_viterbi);
+    Reg#(Maybe#(IREQTYPE)) data_req                     <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Bit#(32))) data_val                     <- mkReg(tagged Invalid);
     Ifc_fileio fileiohandler                            <- mkFileIOHandler;
     Reg#(Bit#(`MAX_BSPACE)) n                           <- mkRegU;
     Reg#(Bit#(`MAX_BSPACE)) m                           <- mkRegU;
@@ -69,8 +78,15 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Vector#(`MAX_T, Bit#(`MAX_BSPACE))) path       <- mkReg(newVector);
     Ifc_adder adder_module                              <- mkAdder;
 
-    rule input_read (state == INPUT_RD);
-        let inputValue = fileiohandler.inputPortA(I, {'b0, inputPos});
+    rule input_read_req_send (state == INPUT_RD && !isValid(data_val));
+        data_req <= tagged Valid IREQTYPE{filetype: I, location: inputPos};
+        data_val <= tagged Invalid;
+    endrule
+
+    rule input_read (state == INPUT_RD && isValid(data_val));
+        // let inputValue = fileiohandler.inputPortA(I, {'b0, inputPos});
+        let inputValue = fromMaybe(?, data_val);
+        data_val <= tagged Invalid;
         if (j == 1)
         begin
             fileiohandler.outputPort('hffffffff);
@@ -274,12 +290,22 @@ module mkViterbi (Ifc_viterbi);
         return state == FINISH;
     endmethod : isDone
 
+    method Maybe#(IREQTYPE) getReq();
+        return data_req;
+    endmethod : getReq
+
+    method Action setReqData(Bit#(32) data);
+        data_val <= tagged Valid data;
+        data_req <= tagged Invalid;
+    endmethod : setReqData
+
 endmodule : mkViterbi
 
 module mkViterbi_tb (Empty);
     Ifc_viterbi viterbi <- mkViterbi;
     Reg#(Bit#(2)) state <- mkReg(0);
     Ifc_fileio  fileiohandler <- mkFileIOHandler;
+    Reg#(Maybe#(IREQTYPE)) inc_req <- mkReg(tagged Invalid);
 
     rule start_testing (state == 0);
         let n = fileiohandler.inputPortA(N, 'b0)[9:0];
@@ -287,6 +313,17 @@ module mkViterbi_tb (Empty);
         viterbi.start(n, m);
         state <= 1;
     endrule : start_testing
+
+    rule feed_data_read (state == 1 && isValid(viterbi.getReq()) && !isValid(inc_req));
+        inc_req <= viterbi.getReq();
+    endrule : feed_data_read
+    
+    rule feed_data_write (state == 1 && isValid(inc_req));
+        let req = fromMaybe(?, inc_req);
+        let data = fileiohandler.inputPortA(req.filetype, {'b0, req.location});
+        viterbi.setReqData(data);
+        inc_req <= tagged Invalid;
+    endrule : feed_data_write
 
     rule await (state == 1 && viterbi.isDone());
         state <= 2;
