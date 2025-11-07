@@ -105,18 +105,23 @@ module mkViterbi (Ifc_viterbi);
         inputPos <= inputPos + 1;
     endrule : input_read
 
-    rule input_fwd_t0 (state == INPUT_FWD_1 && t==0);
-        FP32 a_0j  = unpack(fileiohandler.inputPortA(A, {'b0, j}));
-        FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, {'b0, j*m + inputData[9:0] - 1}));
-        a_reg <= a_0j;
-        b_reg <= b_jo1;
-        // $display("set a %08h", a_0j);
-        // $display("set b %08h", b_jo1);
+    rule input_fwd_t0_a_req (state == INPUT_FWD_1 && t==0 && !isValid(data_val));
+        // FP32 a_0j  = unpack(fileiohandler.inputPortA(A, {'b0, j}));
+        data_req <= tagged Valid IREQTYPE{filetype: A, location: j};
+        data_val <= tagged Invalid;
+    endrule : input_fwd_t0_a_req
+
+    rule input_fwd_t0_b_req (state == INPUT_FWD_1 && t == 0 && isValid(data_val));
+        a_reg <= unpack(fromMaybe(?, data_val));
+        data_val <= tagged Invalid;
+        // FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, {'b0, j*m + inputData[9:0] - 1}));
+        data_req <= tagged Valid IREQTYPE{filetype: B, location: j*m + inputData[9:0] - 1};
         state <= INPUT_FWD_2;
     endrule 
 
-    rule input_fwd_t0_1(state == INPUT_FWD_2 && t == 0);
-        probab[0][j] <= adder_module.getAddition(a_reg, b_reg);
+    rule input_fwd_t0_1(state == INPUT_FWD_2 && t == 0 && isValid(data_val));
+        probab[0][j] <= adder_module.getAddition(a_reg, unpack(fromMaybe(?, data_val)));
+        data_val <= tagged Invalid;
         // $display("FP32Add: %08h + %08h = %08h", a_reg, b_reg, adder(a_reg, b_reg));
         // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
         // bt[0][j] <= 0;
@@ -136,7 +141,7 @@ module mkViterbi (Ifc_viterbi);
         end
     endrule : input_fwd_t0_1
 
-    rule input_fwd_t_1 (state == INPUT_FWD_1 && t > 0);
+    rule input_fwd_t_1 (state == INPUT_FWD_1 && t > 0 && !isValid(data_val));
         let temp;
         let prob;
         if (t[0] == 0)
@@ -149,8 +154,14 @@ module mkViterbi (Ifc_viterbi);
             temp = 'b1;
             prob = 'b0;
         end
-        FP32 a_ij = unpack(fileiohandler.inputPortA(A, {'b0, (i+1)*n + j}));
-        let value = adder_module.getAddition(probab[prob][i], a_ij);
+        data_req <= tagged Valid IREQTYPE{filetype: A, location: (i+1)*n + j};
+        data_val <= tagged Invalid;
+        // FP32 a_ij = unpack(fileiohandler.inputPortA(A, {'b0, (i+1)*n + j}));
+    endrule : input_fwd_t_1
+    
+    rule input_fwd_t_1_max_val (state == INPUT_FWD_1 && t > 0 && isValid(data_val));
+        let value = adder_module.getAddition(probab[~t[0]][i], unpack(fromMaybe(?, data_val)));
+        data_val <= tagged Invalid;
         // $display("%08h = %08h + %08h + %08h", value, probab[prob][i], a_ij, b_jot);
         // $display("CMP: %08h %08h %b", value, max_value_curr, isGreaterThan(value, max_value_curr));
         if (i == 0 || isGreaterThan(value, max_val))
@@ -161,47 +172,51 @@ module mkViterbi (Ifc_viterbi);
 
         state <= INPUT_FWD_2;
 
-    endrule : input_fwd_t_1
+    endrule : input_fwd_t_1_max_val
 
-    rule input_fwd_t_2 (state == INPUT_FWD_2 && t > 0);
+    rule input_fwd_t_2_no_roll (state == INPUT_FWD_2 && t > 0 && i + 1 < n);
+        i <= i + 1;
+        state <= INPUT_FWD_1;
+    endrule : input_fwd_t_2_no_roll
+
+    rule input_fwd_t_2_req_data (state == INPUT_FWD_2 && t > 0 && i + 1 >= n && !isValid(data_val));
+        data_req <= tagged Valid IREQTYPE{filetype: B, location: j*m + inputData[9:0] - 1};
+        data_val <= tagged Invalid;
+    endrule : input_fwd_t_2_req_data
+
+    rule input_fwd_t_2 (state == INPUT_FWD_2 && t > 0 && i + 1 >= n);
         let next_i = i + 1;
         let next_j = j + 1;
         let next_t = t + 1;
 
-        if (next_i >= n)
+        i <= 0;
+        // FP32 b_jot = unpack(fileiohandler.inputPortB(B, {'b0, (j*m + inputData[9:0] - 1)}));
+        FP32 b_jot = unpack(fromMaybe(?, data_val));
+        data_val <= tagged Invalid;
+        let temp = t[0];
+        probab[temp][j] <= adder_module.getAddition(max_val, b_jot);
+        // $display("probab %d %d %08h", t, j, max_value_curr);
+        // bt[t][j] <= max_state_curr + 1;
+        Bit#(10) btWriteLoc = (t * `MAX_T + j)[9:0];
+        bt.write(btWriteLoc, {'b0, max_state + 1});
+        // $display("bt write %d %d %d", t, j, max_state + 1);
+        if (next_j >= n)
         begin
-            i <= 0;
-            FP32 b_jot = unpack(fileiohandler.inputPortB(B, {'b0, (j*m + inputData[9:0] - 1)}));
-            let temp = t[0];
-            probab[temp][j] <= adder_module.getAddition(max_val, b_jot);
-            // $display("probab %d %d %08h", t, j, max_value_curr);
-            // bt[t][j] <= max_state_curr + 1;
-            Bit#(10) btWriteLoc = (t * `MAX_T + j)[9:0];
-            bt.write(btWriteLoc, {'b0, max_state + 1});
-            // $display("bt write %d %d %d", t, j, max_state + 1);
-            if (next_j >= n)
+            j <= 0;
+            if (next_t >= `MAX_T)
             begin
-                j <= 0;
-                if (next_t >= `MAX_T)
-                begin
-                    // $display("t overflow");
-                    state <= FINISH; // handle better
-                end
-                else
-                begin
-                    t <= next_t;
-                    state <= INPUT_RD;
-                end
+                // $display("t overflow");
+                state <= FINISH; // handle better
             end
             else
             begin
-                j <= next_j;
-                state <= INPUT_FWD_1;
+                t <= next_t;
+                state <= INPUT_RD;
             end
         end
         else
         begin
-            i <= next_i;
+            j <= next_j;
             state <= INPUT_FWD_1;
         end
 
