@@ -1,362 +1,366 @@
 package basic;
 
-import RegFile :: *;
 import Vector :: *;
-import DReg :: *;
 import FP32 :: *;
 import fileio:: *;
 
-`define MAX_T      32
-`define MAX_N      32
-`define MAX_BSPACE 10
+`define MAX_TIME_STEPS 32
+`define MAX_STATES     32
+`define MAX_BITS       10
 
-typedef enum {IDLE, INPUT_RD, INPUT_FWD_1, INPUT_FWD_2, PRE_BACKWD, BACKWD, FLUSH, FINISH} STATE deriving(Bits, Eq, Bounded);
+typedef enum {IDLE, READ_INPUT, FORWARD_INIT, FORWARD_COMPUTE, PRE_BACKTRACK, BACKTRACK, OUTPUT_PATH, FINISH} ViterbiState deriving(Bits, Eq, Bounded);
 
 typedef struct {
     FILETYPE filetype;
-    Bit#(10) location;
-} IREQTYPE deriving (Bits, Eq);
+    Bit#(10) address;
+} FileReadRequest deriving (Bits, Eq);
 
-// function String stateToString(STATE s);
-//     case (s)
-//         IDLE:       return "IDLE";
-//         // SETUP:      return "SETUP";
-//         INPUT_RD:   return "INPUT_RD";
-//         INPUT_FWD:  return "INPUT_FWD";
-//         PRE_BACKWD: return "PRE_BACKWD";
-//         BACKWD:     return "BACKWD";
-//         FLUSH:      return "FLUSH";
-//         FINISH:     return "FINISH";
-//     endcase
-// endfunction
-
-interface Memory;
-    method Action    write(Bit#(10) location, Bit#(32) value);
-    method Bit#(32)  read(Bit#(10) location);
-endinterface : Memory
-
-module mkMemory(Memory);
-    RegFile#(Bit#(10), Bit#(32)) storage <- mkRegFileFull();
-
-    method Action write(Bit#(10) location, Bit#(32) value);
-        storage.upd(location, value);
-    endmethod : write
-
-    method Bit#(32) read(Bit#(10) location);
-        return storage.sub(location);
-    endmethod : read
-endmodule : mkMemory
+typedef struct {
+    Bit#(10) address;
+    Bit#(32) value;
+} ScratchpadWriteRequest deriving (Bits, Eq);
 
 interface Ifc_viterbi;
     method Bool      isDone();
-    method Action   start(Bit#(10) n_, Bit#(10) m_);
-    method Maybe#(IREQTYPE) getReq();
-    method Action setReqData(Bit#(32) data);
+    method Action    start(Bit#(10) num_states, Bit#(10) num_observations);
 
-    method Maybe#(Bit#(32)) getOutData();
-    method Action clearOutData();
+    // file input
+    method Maybe#(FileReadRequest) getFileReadRequest();
+    method Action setFileReadData(Bit#(32) data);
+
+    // file output
+    method Maybe#(Bit#(32)) getOutputData();
+    method Action clearOutputData();
+
+    // backtrack scratchpad access
+    method Maybe#(ScratchpadWriteRequest) getScratchpadWriteRequest();
+    method Action clearScratchpadRequest();
 endinterface : Ifc_viterbi
 
 (* synthesize *)
 
 module mkViterbi (Ifc_viterbi);
-    Reg#(Maybe#(IREQTYPE)) data_req                     <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Bit#(32))) data_val                     <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Bit#(32))) out_val                      <- mkReg(tagged Invalid);
-    // Ifc_fileio fileiohandler                            <- mkFileIOHandler;
-    Reg#(Bit#(`MAX_BSPACE)) n                           <- mkRegU;
-    Reg#(Bit#(`MAX_BSPACE)) m                           <- mkRegU;
-    Reg#(Bit#(`MAX_BSPACE)) inputPos                    <- mkReg(0);
-    Reg#(Bit#(32)) inputData                            <- mkRegU;
-    Reg#(STATE) state                                   <- mkReg(IDLE);
-    Reg#(Bit#(`MAX_BSPACE)) t                           <- mkReg(0);
-    Reg#(Bit#(`MAX_BSPACE)) max_t                       <- mkReg(0);
-    Reg#(Bit#(`MAX_BSPACE)) i                           <- mkReg(0);
-    Reg#(Bit#(`MAX_BSPACE)) j                           <- mkReg(0);
-    Reg#(Vector#(2, Vector#(`MAX_N, FP32))) probab      <- mkReg(newVector);
-    Memory bt                                           <- mkMemory;
-    Reg#(FP32) a_reg                                    <- mkRegU;
-    Reg#(FP32) b_reg                                    <- mkRegU;
-    Reg#(FP32) max_val                                  <- mkRegU;
-    Reg#(Bit#(`MAX_BSPACE)) max_state                   <- mkRegU;
-    Reg#(Vector#(`MAX_T, Bit#(`MAX_BSPACE))) path       <- mkReg(newVector);
-    Ifc_adder adder_module                              <- mkAdder;
+    Reg#(Maybe#(FileReadRequest)) file_read_req          <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Bit#(32))) file_read_data                <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Bit#(32))) output_data                   <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ScratchpadWriteRequest)) scratchpad_req  <- mkReg(tagged Invalid);
+    
+    Reg#(Bit#(`MAX_BITS)) num_states                     <- mkRegU;
+    Reg#(Bit#(`MAX_BITS)) num_observations               <- mkRegU;
+    Reg#(Bit#(`MAX_BITS)) input_position                 <- mkReg(0);
+    Reg#(Bit#(32)) current_observation                   <- mkRegU;
+    
+    Reg#(ViterbiState) state                             <- mkReg(IDLE);
+    Reg#(Bit#(`MAX_BITS)) time_step                      <- mkReg(0);
+    Reg#(Bit#(`MAX_BITS)) max_time_step                  <- mkReg(0);
+    Reg#(Bit#(`MAX_BITS)) i                              <- mkReg(0);
+    Reg#(Bit#(`MAX_BITS)) j                              <- mkReg(0);
+    
+    // Double-buffered probability arrays for ping-pong access
+    Reg#(Vector#(2, Vector#(`MAX_STATES, FP32))) viterbi_probs <- mkReg(newVector);
+    
+    Reg#(FP32) initial_prob                              <- mkRegU;
+    Reg#(FP32) emission_prob                             <- mkRegU;
+    Reg#(FP32) max_prob                                  <- mkRegU;
+    Reg#(Bit#(`MAX_BITS)) best_prev_state                <- mkRegU;
+    Reg#(Vector#(`MAX_TIME_STEPS, Bit#(`MAX_BITS))) optimal_path <- mkReg(newVector);
+    
+    Ifc_adder adder_module                               <- mkAdder;
 
-    rule input_read_req_send (state == INPUT_RD && !isValid(data_val) && !isValid(out_val));
-        data_req <= tagged Valid IREQTYPE{filetype: I, location: inputPos};
-        data_val <= tagged Invalid;
+    rule request_input_observation (state == READ_INPUT && !isValid(file_read_data) && !isValid(output_data));
+        file_read_req <= tagged Valid FileReadRequest{filetype: I, address: input_position};
+        file_read_data <= tagged Invalid;
     endrule
 
-    rule input_read (state == INPUT_RD && isValid(data_val));
-        // let inputValue = fileiohandler.inputPortA(I, {'b0, inputPos});
-        let inputValue = fromMaybe(?, data_val);
-        data_val <= tagged Invalid;
+    rule process_input_observation (state == READ_INPUT && isValid(file_read_data));
+        let observation_value = fromMaybe(?, file_read_data);
+        file_read_data <= tagged Invalid;
+        
         if (j == 1)
         begin
-            // fileiohandler.outputPort('hffffffff);
-            out_val <= tagged Valid 'hffffffff;
+            output_data <= tagged Valid 'hffffffff;
             j <= 0;
         end
-        if (inputValue == 'b0)
+        
+        if (observation_value == 'b0)
             state <= FINISH;
-        else if (inputValue == 'hffffffff)
+        else if (observation_value == 'hffffffff)
         begin
-            t <= t - 1;
-            state <= PRE_BACKWD;
+            time_step <= time_step - 1;
+            state <= PRE_BACKTRACK;
         end
         else
-            state <= INPUT_FWD_1;
-        inputData <= inputValue;
-        inputPos <= inputPos + 1;
-    endrule : input_read
+            state <= FORWARD_INIT;
+            
+        current_observation <= observation_value;
+        input_position <= input_position + 1;
+    endrule : process_input_observation
 
-    rule input_fwd_t0_a_req (state == INPUT_FWD_1 && t==0 && !isValid(data_val));
-        data_req <= tagged Valid IREQTYPE{filetype: A, location: j};
-        data_val <= tagged Invalid;
-    endrule : input_fwd_t0_a_req
+    // Forward pass - Time step 0 initialization
+    rule forward_t0_request_initial_prob (state == FORWARD_INIT && time_step == 0 && !isValid(file_read_data));
+        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: j};
+        file_read_data <= tagged Invalid;
+    endrule : forward_t0_request_initial_prob
 
-    rule input_fwd_t0_b_req (state == INPUT_FWD_1 && t == 0 && isValid(data_val));
-        a_reg <= unpack(fromMaybe(?, data_val));
-        data_val <= tagged Invalid;
-        data_req <= tagged Valid IREQTYPE{filetype: B, location: j*m + inputData[9:0] - 1};
-        state <= INPUT_FWD_2;
+    rule forward_t0_request_emission_prob (state == FORWARD_INIT && time_step == 0 && isValid(file_read_data));
+        initial_prob <= unpack(fromMaybe(?, file_read_data));
+        file_read_data <= tagged Invalid;
+        file_read_req <= tagged Valid FileReadRequest{filetype: B, address: j * num_observations + current_observation[9:0] - 1};
+        state <= FORWARD_COMPUTE;
     endrule 
 
-    rule input_fwd_t0_1(state == INPUT_FWD_2 && t == 0 && isValid(data_val));
-        probab[0][j] <= adder_module.getAddition(a_reg, unpack(fromMaybe(?, data_val)));
-        data_val <= tagged Invalid;
-        bt.write(j, 0);
+    rule forward_t0_compute_and_store (state == FORWARD_COMPUTE && time_step == 0 && isValid(file_read_data));
+        viterbi_probs[0][j] <= adder_module.getAddition(initial_prob, unpack(fromMaybe(?, file_read_data)));
+        file_read_data <= tagged Invalid;
+        scratchpad_req <= tagged Valid ScratchpadWriteRequest{address: j, value: 0};
 
-        if (j + 1 >= n)
+        if (j + 1 >= num_states)
         begin
             j <= 0;
-            t <= 1;
-            state <= INPUT_RD;
+            time_step <= 1;
+            state <= READ_INPUT;
         end
         else
         begin
             j <= j + 1;
-            state <= INPUT_FWD_1;
+            state <= FORWARD_INIT;
         end
-    endrule : input_fwd_t0_1
+    endrule : forward_t0_compute_and_store
 
-    rule input_fwd_t_1 (state == INPUT_FWD_1 && t > 0 && !isValid(data_val));
-        let temp;
-        let prob;
-        if (t[0] == 0)
+    // Forward pass - Time steps t > 0
+    rule forward_t_request_transition_prob (state == FORWARD_INIT && time_step > 0 && !isValid(file_read_data));
+        let buffer_idx;
+        let prob_buffer;
+        if (time_step[0] == 0)
         begin
-            temp = 'b0;
-            prob = 'b1;
+            buffer_idx = 'b0;
+            prob_buffer = 'b1;
         end
         else
         begin
-            temp = 'b1;
-            prob = 'b0;
+            buffer_idx = 'b1;
+            prob_buffer = 'b0;
         end
-        data_req <= tagged Valid IREQTYPE{filetype: A, location: (i+1)*n + j};
-        data_val <= tagged Invalid;
-        // FP32 a_ij = unpack(fileiohandler.inputPortA(A, {'b0, (i+1)*n + j}));
-    endrule : input_fwd_t_1
+        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: (i + 1) * num_states + j};
+        file_read_data <= tagged Invalid;
+    endrule : forward_t_request_transition_prob
     
-    rule input_fwd_t_1_max_val (state == INPUT_FWD_1 && t > 0 && isValid(data_val));
-        let value = adder_module.getAddition(probab[~t[0]][i], unpack(fromMaybe(?, data_val)));
-        data_val <= tagged Invalid;
-        if (i == 0 || isGreaterThan(value, max_val))
+    rule forward_t_compute_max_probability (state == FORWARD_INIT && time_step > 0 && isValid(file_read_data));
+        let transition_prob = unpack(fromMaybe(?, file_read_data));
+        let candidate_prob = adder_module.getAddition(viterbi_probs[~time_step[0]][i], transition_prob);
+        file_read_data <= tagged Invalid;
+        
+        if (i == 0 || isGreaterThan(candidate_prob, max_prob))
         begin
-            max_val <= value;
-            max_state <= i;
+            max_prob <= candidate_prob;
+            best_prev_state <= i;
         end
 
-        state <= INPUT_FWD_2;
+        state <= FORWARD_COMPUTE;
+    endrule : forward_t_compute_max_probability
 
-    endrule : input_fwd_t_1_max_val
-
-    rule input_fwd_t_2_no_roll (state == INPUT_FWD_2 && t > 0 && i + 1 < n);
+    rule forward_t_continue_search (state == FORWARD_COMPUTE && time_step > 0 && i + 1 < num_states);
         i <= i + 1;
-        state <= INPUT_FWD_1;
-    endrule : input_fwd_t_2_no_roll
+        state <= FORWARD_INIT;
+    endrule : forward_t_continue_search
 
-    rule input_fwd_t_2_req_data (state == INPUT_FWD_2 && t > 0 && i + 1 >= n && !isValid(data_val));
-        data_req <= tagged Valid IREQTYPE{filetype: B, location: j*m + inputData[9:0] - 1};
-        data_val <= tagged Invalid;
-    endrule : input_fwd_t_2_req_data
+    rule forward_t_request_emission (state == FORWARD_COMPUTE && time_step > 0 && i + 1 >= num_states && !isValid(file_read_data));
+        file_read_req <= tagged Valid FileReadRequest{filetype: B, address: j * num_observations + current_observation[9:0] - 1};
+        file_read_data <= tagged Invalid;
+    endrule : forward_t_request_emission
 
-    rule input_fwd_t_2 (state == INPUT_FWD_2 && t > 0 && i + 1 >= n);
-        let next_i = i + 1;
+    rule forward_t_finalize_state (state == FORWARD_COMPUTE && time_step > 0 && i + 1 >= num_states && isValid(file_read_data));
+        let emission_prob = unpack(fromMaybe(?, file_read_data));
+        file_read_data <= tagged Invalid;
+        
+        let current_buffer = time_step[0];
+        viterbi_probs[current_buffer][j] <= adder_module.getAddition(max_prob, emission_prob);
+        
+        Bit#(10) backtrack_addr = (time_step * `MAX_TIME_STEPS + j)[9:0];
+        scratchpad_req <= tagged Valid ScratchpadWriteRequest{address: backtrack_addr, value: {'b0, best_prev_state + 1}};
+        
         let next_j = j + 1;
-        let next_t = t + 1;
-
+        let next_time = time_step + 1;
         i <= 0;
-        // FP32 b_jot = unpack(fileiohandler.inputPortB(B, {'b0, (j*m + inputData[9:0] - 1)}));
-        FP32 b_jot = unpack(fromMaybe(?, data_val));
-        data_val <= tagged Invalid;
-        let temp = t[0];
-        probab[temp][j] <= adder_module.getAddition(max_val, b_jot);
-        Bit#(10) btWriteLoc = (t * `MAX_T + j)[9:0];
-        bt.write(btWriteLoc, {'b0, max_state + 1});
-        if (next_j >= n)
+
+        if (next_j >= num_states)
         begin
             j <= 0;
-            if (next_t >= `MAX_T)
+            if (next_time >= `MAX_TIME_STEPS)
             begin
-                state <= FINISH; // handle better
+                state <= FINISH;
             end
             else
             begin
-                t <= next_t;
-                state <= INPUT_RD;
+                time_step <= next_time;
+                state <= READ_INPUT;
             end
         end
         else
         begin
             j <= next_j;
-            state <= INPUT_FWD_1;
+            state <= FORWARD_INIT;
+        end
+    endrule : forward_t_finalize_state
+
+    // Backtracking preparation - find best final state
+    rule prepare_backtrack (state == PRE_BACKTRACK);
+        let prob_buffer = time_step[0];
+        let current_prob = viterbi_probs[prob_buffer][i];
+        let current_best = best_prev_state;
+
+        if (i == 0 || isGreaterThan(current_prob, max_prob))
+        begin
+            max_prob <= current_prob;
+            best_prev_state <= i;
+            current_best = i;
         end
 
-    endrule : input_fwd_t_2
-
-    rule pre_backwd (state == PRE_BACKWD);
-        let prob = t[0];
-        let value = probab[prob][i];
-        let max_state_curr = max_state;
-
-        if (i == 0 || isGreaterThan(value, max_val))
+        if (i + 1 >= num_states)
         begin
-            max_val <= value;
-            max_state <= i;
-            max_state_curr = i;
-        end
-
-        if (i + 1 >= n)
-        begin
-            max_t <= t + 1;
-            path[t] <= max_state_curr + 1;
+            max_time_step <= time_step + 1;
+            optimal_path[time_step] <= current_best + 1;
             i <= 0;
-            t <= t - 1;
-            state <= BACKWD;
+            time_step <= time_step - 1;
+            state <= BACKTRACK;
         end
         else
             i <= i + 1;
-    endrule : pre_backwd
+    endrule : prepare_backtrack
 
-    rule backwd (state == BACKWD);
-        let readLoc = ((t + 1) * `MAX_T + path[t+1] - 1)[9:0];
-        path[t] <= bt.read(readLoc)[9:0];
+    // Backtracking - recover optimal path
+    rule backtrack_request_path (state == BACKTRACK && !isValid(file_read_data));
+        let backtrack_addr = ((time_step + 1) * `MAX_TIME_STEPS + optimal_path[time_step + 1] - 1)[9:0];
+        file_read_req <= tagged Valid FileReadRequest{filetype: M, address: backtrack_addr};
+        file_read_data <= tagged Invalid;
+    endrule : backtrack_request_path
 
-        if (0 >= t)
+    rule backtrack_store_path (state == BACKTRACK && isValid(file_read_data));
+        optimal_path[time_step] <= fromMaybe(?, file_read_data)[9:0];
+        file_read_data <= tagged Invalid;
+
+        if (0 >= time_step)
         begin
-            t <= 0;
-            state <= FLUSH;
+            time_step <= 0;
+            state <= OUTPUT_PATH;
         end
         else
-            t <= t - 1;
-    endrule : backwd
+            time_step <= time_step - 1;
+    endrule : backtrack_store_path
 
-    rule flsh (state == FLUSH && t < max_t && !isValid(out_val));
-        Bit#(32) padded_path = {'b0, path[t]};
-        out_val <= tagged Valid padded_path;
-        t <= t + 1;
-    endrule : flsh
+    // Output optimal path
+    rule output_path_states (state == OUTPUT_PATH && time_step < max_time_step && !isValid(output_data));
+        Bit#(32) padded_state = {'b0, optimal_path[time_step]};
+        output_data <= tagged Valid padded_state;
+        time_step <= time_step + 1;
+    endrule : output_path_states
 
-    rule flush_maxprob (state == FLUSH && t >= max_t && !isValid(out_val));
-        out_val <= tagged Valid pack(max_val);
-        // $display("%08h", 'hffffffff);
-        t <= 0;
+    rule output_max_probability (state == OUTPUT_PATH && time_step >= max_time_step && !isValid(output_data));
+        output_data <= tagged Valid pack(max_prob);
+        time_step <= 0;
         j <= 1;
-        state <= INPUT_RD;
-    endrule : flush_maxprob
+        state <= READ_INPUT;
+    endrule : output_max_probability
 
-    rule finish (state == FINISH && !isValid(out_val));
-        // $display("%08h", 0);
-        // fileiohandler.outputPort(0);
-        out_val <= tagged Valid 'b0;
+    rule finish_execution (state == FINISH && !isValid(output_data));
+        output_data <= tagged Valid 'b0;
         state <= IDLE;
-        // $finish(0);
-    endrule : finish
+    endrule : finish_execution
 
-    // rule print_state;
-    //     $display("STATE: %s", stateToString(state));
-    //     $display("t: %d", t);
-    //     $display("i: %d", i);
-    //     $display("j: %d", j);
-    // endrule : print_state
-
-    method Action start (Bit#(10) n_, Bit#(10) m_);
+    method Action start (Bit#(10) num_states_, Bit#(10) num_observations_);
         if (state == IDLE)
         begin
-            n <= n_;
-            m <= m_;
-            state <= INPUT_RD;
+            num_states <= num_states_;
+            num_observations <= num_observations_;
+            state <= READ_INPUT;
         end
     endmethod : start
 
     method Bool isDone ();
-        return state == IDLE && !isValid(out_val);
+        return state == IDLE && !isValid(output_data);
     endmethod : isDone
 
-    method Maybe#(IREQTYPE) getReq();
-        return data_req;
-    endmethod : getReq
+    method Maybe#(FileReadRequest) getFileReadRequest();
+        return file_read_req;
+    endmethod : getFileReadRequest
 
-    method Action setReqData(Bit#(32) data);
-        data_val <= tagged Valid data;
-        data_req <= tagged Invalid;
-    endmethod : setReqData
+    method Action setFileReadData(Bit#(32) data);
+        file_read_data <= tagged Valid data;
+        file_read_req <= tagged Invalid;
+    endmethod : setFileReadData
 
-    method Maybe#(Bit#(32)) getOutData();
-        return out_val;
-    endmethod : getOutData
-    method Action clearOutData();
-        out_val <= tagged Invalid;
-    endmethod : clearOutData
+    method Maybe#(Bit#(32)) getOutputData();
+        return output_data;
+    endmethod : getOutputData
+    
+    method Action clearOutputData();
+        output_data <= tagged Invalid;
+    endmethod : clearOutputData
+
+    method Maybe#(ScratchpadWriteRequest) getScratchpadWriteRequest();
+        return scratchpad_req;
+    endmethod : getScratchpadWriteRequest
+
+    method Action clearScratchpadRequest();
+        scratchpad_req <= tagged Invalid;
+    endmethod : clearScratchpadRequest
 
 endmodule : mkViterbi
 
 module mkViterbi_tb (Empty);
     Ifc_viterbi viterbi <- mkViterbi;
-    Reg#(Bit#(2)) state <- mkReg(0);
-    Ifc_fileio  fileiohandler <- mkFileIOHandler;
-    Reg#(Maybe#(IREQTYPE)) inc_req <- mkReg(tagged Invalid);
-    Reg#(Maybe#(Bit#(32))) out_req <- mkReg(tagged Invalid);
+    Reg#(Bit#(2)) testbench_state <- mkReg(0);
+    Ifc_fileio fileio_handler <- mkFileIOHandler;
+    Reg#(Maybe#(FileReadRequest)) pending_file_req <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Bit#(32))) pending_output <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ScratchpadWriteRequest)) pending_scratchpad_req <- mkReg(tagged Invalid);
 
-    rule start_testing (state == 0);
-        let n = fileiohandler.inputPortA(N, 'b0)[9:0];
-        let m = fileiohandler.inputPortB(N, 'b1)[9:0];
-        viterbi.start(n, m);
-        state <= 1;
-    endrule : start_testing
+    rule initialize_test (testbench_state == 0);
+        let num_states = fileio_handler.inputPortA(N, 'b0)[9:0];
+        let num_observations = fileio_handler.inputPortB(N, 'b1)[9:0];
+        viterbi.start(num_states, num_observations);
+        testbench_state <= 1;
+    endrule : initialize_test
 
-    rule feed_data_read (state == 1 && isValid(viterbi.getReq()) && !isValid(inc_req));
-        inc_req <= viterbi.getReq();
-    endrule : feed_data_read
+    rule capture_file_read_request (testbench_state == 1 && isValid(viterbi.getFileReadRequest()) && !isValid(pending_file_req));
+        pending_file_req <= viterbi.getFileReadRequest();
+    endrule : capture_file_read_request
     
-    rule feed_data_write (state == 1 && isValid(inc_req));
-        let req = fromMaybe(?, inc_req);
-        let data = fileiohandler.inputPortA(req.filetype, {'b0, req.location});
-        viterbi.setReqData(data);
-        inc_req <= tagged Invalid;
-    endrule : feed_data_write
+    rule service_file_read_request (testbench_state == 1 && isValid(pending_file_req));
+        let request = fromMaybe(?, pending_file_req);
+        let data = fileio_handler.inputPortA(request.filetype, {'b0, request.address});
+        viterbi.setFileReadData(data);
+        pending_file_req <= tagged Invalid;
+    endrule : service_file_read_request
 
-    rule out_data_read (state == 1 && isValid(viterbi.getOutData()) && !isValid(out_req));
-        // $display("receiving out data");
-        out_req <= viterbi.getOutData();
-        // viterbi.clearOutData();
-    endrule : out_data_read
+    rule capture_output_data (testbench_state == 1 && isValid(viterbi.getOutputData()) && !isValid(pending_output));
+        pending_output <= viterbi.getOutputData();
+    endrule : capture_output_data
 
-    rule out_data_write (state == 1 && isValid(out_req));
-        viterbi.clearOutData();
-        // $display("writing data: %08h", fromMaybe(?, out_req));
-        fileiohandler.outputPort(fromMaybe(?, out_req));
-        out_req <= tagged Invalid;
-    endrule : out_data_write
+    rule write_output_data (testbench_state == 1 && isValid(pending_output));
+        viterbi.clearOutputData();
+        fileio_handler.outputPort(fromMaybe(?, pending_output));
+        pending_output <= tagged Invalid;
+    endrule : write_output_data
 
-    rule await (state == 1 && viterbi.isDone());
-        state <= 2;
-    endrule : await
+    rule capture_scratchpad_request (testbench_state == 1 && isValid(viterbi.getScratchpadWriteRequest()) && !isValid(pending_scratchpad_req));
+        pending_scratchpad_req <= viterbi.getScratchpadWriteRequest();
+    endrule : capture_scratchpad_request
 
-    rule finish (state == 2);
+    rule service_scratchpad_request (testbench_state == 1 && isValid(pending_scratchpad_req));
+        let request = fromMaybe(?, pending_scratchpad_req);
+        fileio_handler.memWrite(request.address, request.value);
+        viterbi.clearScratchpadRequest();
+        pending_scratchpad_req <= tagged Invalid;
+    endrule : service_scratchpad_request
+
+    rule wait_for_completion (testbench_state == 1 && viterbi.isDone());
+        testbench_state <= 2;
+    endrule : wait_for_completion
+
+    rule finish_testbench (testbench_state == 2);
         $finish(0);
-    endrule : finish
+    endrule : finish_testbench
 endmodule : mkViterbi_tb
 
 endpackage : basic
