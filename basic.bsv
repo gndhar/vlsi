@@ -52,6 +52,9 @@ interface Ifc_viterbi;
     method Action   start(Bit#(10) n_, Bit#(10) m_);
     method Maybe#(IREQTYPE) getReq();
     method Action setReqData(Bit#(32) data);
+
+    method Maybe#(Bit#(32)) getOutData();
+    method Action clearOutData();
 endinterface : Ifc_viterbi
 
 (* synthesize *)
@@ -59,7 +62,8 @@ endinterface : Ifc_viterbi
 module mkViterbi (Ifc_viterbi);
     Reg#(Maybe#(IREQTYPE)) data_req                     <- mkReg(tagged Invalid);
     Reg#(Maybe#(Bit#(32))) data_val                     <- mkReg(tagged Invalid);
-    Ifc_fileio fileiohandler                            <- mkFileIOHandler;
+    Reg#(Maybe#(Bit#(32))) out_val                      <- mkReg(tagged Invalid);
+    // Ifc_fileio fileiohandler                            <- mkFileIOHandler;
     Reg#(Bit#(`MAX_BSPACE)) n                           <- mkRegU;
     Reg#(Bit#(`MAX_BSPACE)) m                           <- mkRegU;
     Reg#(Bit#(`MAX_BSPACE)) inputPos                    <- mkReg(0);
@@ -78,7 +82,7 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Vector#(`MAX_T, Bit#(`MAX_BSPACE))) path       <- mkReg(newVector);
     Ifc_adder adder_module                              <- mkAdder;
 
-    rule input_read_req_send (state == INPUT_RD && !isValid(data_val));
+    rule input_read_req_send (state == INPUT_RD && !isValid(data_val) && !isValid(out_val));
         data_req <= tagged Valid IREQTYPE{filetype: I, location: inputPos};
         data_val <= tagged Invalid;
     endrule
@@ -89,7 +93,8 @@ module mkViterbi (Ifc_viterbi);
         data_val <= tagged Invalid;
         if (j == 1)
         begin
-            fileiohandler.outputPort('hffffffff);
+            // fileiohandler.outputPort('hffffffff);
+            out_val <= tagged Valid 'hffffffff;
             j <= 0;
         end
         if (inputValue == 'b0)
@@ -106,7 +111,6 @@ module mkViterbi (Ifc_viterbi);
     endrule : input_read
 
     rule input_fwd_t0_a_req (state == INPUT_FWD_1 && t==0 && !isValid(data_val));
-        // FP32 a_0j  = unpack(fileiohandler.inputPortA(A, {'b0, j}));
         data_req <= tagged Valid IREQTYPE{filetype: A, location: j};
         data_val <= tagged Invalid;
     endrule : input_fwd_t0_a_req
@@ -114,7 +118,6 @@ module mkViterbi (Ifc_viterbi);
     rule input_fwd_t0_b_req (state == INPUT_FWD_1 && t == 0 && isValid(data_val));
         a_reg <= unpack(fromMaybe(?, data_val));
         data_val <= tagged Invalid;
-        // FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, {'b0, j*m + inputData[9:0] - 1}));
         data_req <= tagged Valid IREQTYPE{filetype: B, location: j*m + inputData[9:0] - 1};
         state <= INPUT_FWD_2;
     endrule 
@@ -122,11 +125,7 @@ module mkViterbi (Ifc_viterbi);
     rule input_fwd_t0_1(state == INPUT_FWD_2 && t == 0 && isValid(data_val));
         probab[0][j] <= adder_module.getAddition(a_reg, unpack(fromMaybe(?, data_val)));
         data_val <= tagged Invalid;
-        // $display("FP32Add: %08h + %08h = %08h", a_reg, b_reg, adder(a_reg, b_reg));
-        // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
-        // bt[0][j] <= 0;
         bt.write(j, 0);
-        // $display("bt write %d %d %d", 0, j, 0);
 
         if (j + 1 >= n)
         begin
@@ -162,8 +161,6 @@ module mkViterbi (Ifc_viterbi);
     rule input_fwd_t_1_max_val (state == INPUT_FWD_1 && t > 0 && isValid(data_val));
         let value = adder_module.getAddition(probab[~t[0]][i], unpack(fromMaybe(?, data_val)));
         data_val <= tagged Invalid;
-        // $display("%08h = %08h + %08h + %08h", value, probab[prob][i], a_ij, b_jot);
-        // $display("CMP: %08h %08h %b", value, max_value_curr, isGreaterThan(value, max_value_curr));
         if (i == 0 || isGreaterThan(value, max_val))
         begin
             max_val <= value;
@@ -195,17 +192,13 @@ module mkViterbi (Ifc_viterbi);
         data_val <= tagged Invalid;
         let temp = t[0];
         probab[temp][j] <= adder_module.getAddition(max_val, b_jot);
-        // $display("probab %d %d %08h", t, j, max_value_curr);
-        // bt[t][j] <= max_state_curr + 1;
         Bit#(10) btWriteLoc = (t * `MAX_T + j)[9:0];
         bt.write(btWriteLoc, {'b0, max_state + 1});
-        // $display("bt write %d %d %d", t, j, max_state + 1);
         if (next_j >= n)
         begin
             j <= 0;
             if (next_t >= `MAX_T)
             begin
-                // $display("t overflow");
                 state <= FINISH; // handle better
             end
             else
@@ -232,14 +225,12 @@ module mkViterbi (Ifc_viterbi);
             max_val <= value;
             max_state <= i;
             max_state_curr = i;
-            // $display("found next best: %08h %08h %d", value, max_val, i);
         end
 
         if (i + 1 >= n)
         begin
             max_t <= t + 1;
             path[t] <= max_state_curr + 1;
-            // $display("path write: %d %d", t, max_state_curr + 1);
             i <= 0;
             t <= t - 1;
             state <= BACKWD;
@@ -251,9 +242,6 @@ module mkViterbi (Ifc_viterbi);
     rule backwd (state == BACKWD);
         let readLoc = ((t + 1) * `MAX_T + path[t+1] - 1)[9:0];
         path[t] <= bt.read(readLoc)[9:0];
-        // path[t] <= bt[t+1][path[t+1] - 1];
-        // $display("bt read %d %d %d", t + 1, path[t + 1], bt[t+1][path[t+1]]);
-        // $display("path write: %d %d", t, bt[t+1][path[t+1]]);
 
         if (0 >= t)
         begin
@@ -264,24 +252,25 @@ module mkViterbi (Ifc_viterbi);
             t <= t - 1;
     endrule : backwd
 
-    rule flsh (state == FLUSH && t < max_t);
-        // $display("%08h", path[t]);
-        fileiohandler.outputPort({'b0, path[t]});
+    rule flsh (state == FLUSH && t < max_t && !isValid(out_val));
+        Bit#(32) padded_path = {'b0, path[t]};
+        out_val <= tagged Valid padded_path;
         t <= t + 1;
     endrule : flsh
 
-    rule flush_maxprob (state == FLUSH && t >= max_t);
-        // $display("%08h", max_val); // fix this later
-        fileiohandler.outputPort(pack(max_val));
+    rule flush_maxprob (state == FLUSH && t >= max_t && !isValid(out_val));
+        out_val <= tagged Valid pack(max_val);
         // $display("%08h", 'hffffffff);
         t <= 0;
         j <= 1;
         state <= INPUT_RD;
     endrule : flush_maxprob
 
-    rule finish (state == FINISH);
+    rule finish (state == FINISH && !isValid(out_val));
         // $display("%08h", 0);
-        fileiohandler.outputPort(0);
+        // fileiohandler.outputPort(0);
+        out_val <= tagged Valid 'b0;
+        state <= IDLE;
         // $finish(0);
     endrule : finish
 
@@ -302,7 +291,7 @@ module mkViterbi (Ifc_viterbi);
     endmethod : start
 
     method Bool isDone ();
-        return state == FINISH;
+        return state == IDLE && !isValid(out_val);
     endmethod : isDone
 
     method Maybe#(IREQTYPE) getReq();
@@ -314,6 +303,13 @@ module mkViterbi (Ifc_viterbi);
         data_req <= tagged Invalid;
     endmethod : setReqData
 
+    method Maybe#(Bit#(32)) getOutData();
+        return out_val;
+    endmethod : getOutData
+    method Action clearOutData();
+        out_val <= tagged Invalid;
+    endmethod : clearOutData
+
 endmodule : mkViterbi
 
 module mkViterbi_tb (Empty);
@@ -321,6 +317,7 @@ module mkViterbi_tb (Empty);
     Reg#(Bit#(2)) state <- mkReg(0);
     Ifc_fileio  fileiohandler <- mkFileIOHandler;
     Reg#(Maybe#(IREQTYPE)) inc_req <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Bit#(32))) out_req <- mkReg(tagged Invalid);
 
     rule start_testing (state == 0);
         let n = fileiohandler.inputPortA(N, 'b0)[9:0];
@@ -339,6 +336,19 @@ module mkViterbi_tb (Empty);
         viterbi.setReqData(data);
         inc_req <= tagged Invalid;
     endrule : feed_data_write
+
+    rule out_data_read (state == 1 && isValid(viterbi.getOutData()) && !isValid(out_req));
+        // $display("receiving out data");
+        out_req <= viterbi.getOutData();
+        // viterbi.clearOutData();
+    endrule : out_data_read
+
+    rule out_data_write (state == 1 && isValid(out_req));
+        viterbi.clearOutData();
+        // $display("writing data: %08h", fromMaybe(?, out_req));
+        fileiohandler.outputPort(fromMaybe(?, out_req));
+        out_req <= tagged Invalid;
+    endrule : out_data_write
 
     rule await (state == 1 && viterbi.isDone());
         state <= 2;
