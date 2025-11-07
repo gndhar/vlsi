@@ -56,14 +56,16 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Bit#(`MAX_BITS)) i                              <- mkReg(0);
     Reg#(Bit#(`MAX_BITS)) j                              <- mkReg(0);
     
-    // Double-buffered probability arrays for ping-pong access
-    Reg#(Vector#(2, Vector#(`MAX_STATES, FP32))) viterbi_probs <- mkReg(newVector);
+    // Double-buffered probability arrays - converted to Vec(Reg)
+    Vector#(2, Vector#(`MAX_STATES, Reg#(FP32))) viterbi_probs <- replicateM(replicateM(mkRegU));
     
     Reg#(FP32) initial_prob                              <- mkRegU;
     Reg#(FP32) emission_prob                             <- mkRegU;
     Reg#(FP32) max_prob                                  <- mkRegU;
     Reg#(Bit#(`MAX_BITS)) best_prev_state                <- mkRegU;
-    Reg#(Vector#(`MAX_TIME_STEPS, Bit#(`MAX_BITS))) optimal_path <- mkReg(newVector);
+    
+    // Optimal path array - converted to Vec(Reg)
+    Vector#(`MAX_TIME_STEPS, Reg#(Bit#(`MAX_BITS))) optimal_path <- replicateM(mkRegU);
     
     Ifc_adder adder_module                               <- mkAdder;
 
