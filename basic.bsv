@@ -62,6 +62,8 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Bit#(`MAX_BSPACE)) j                           <- mkReg(0);
     Reg#(Vector#(2, Vector#(`MAX_N, FP32))) probab      <- mkReg(newVector);
     Memory bt                                           <- mkMemory;
+    Reg#(FP32) a_reg                                    <- mkRegU;
+    Reg#(FP32) b_reg                                    <- mkRegU;
     Reg#(FP32) max_val                                  <- mkRegU;
     Reg#(Bit#(`MAX_BSPACE)) max_state                   <- mkRegU;
     Reg#(Vector#(`MAX_T, Bit#(`MAX_BSPACE))) path       <- mkReg(newVector);
@@ -90,11 +92,19 @@ module mkViterbi (Ifc_viterbi);
     rule input_fwd_t0 (state == INPUT_FWD_1 && t==0);
         FP32 a_0j  = unpack(fileiohandler.inputPortA(A, {'b0, j}));
         FP32 b_jo1 = unpack(fileiohandler.inputPortB(B, {'b0, j*m + inputData[9:0] - 1}));
-        probab[0][j] <= adder_module.getAddition(a_0j, b_jo1);
-        // $display("FP32Add: %08h + %08h = %08h", a_0j, b_jo1, adder(a_0j, b_jo1));
+        a_reg <= a_0j;
+        b_reg <= b_jo1;
+        // $display("set a %08h", a_0j);
+        // $display("set b %08h", b_jo1);
+        state <= INPUT_FWD_2;
+    endrule 
+
+    rule input_fwd_t0_1(state == INPUT_FWD_2 && t == 0);
+        probab[0][j] <= adder_module.getAddition(a_reg, b_reg);
+        // $display("FP32Add: %08h + %08h = %08h", a_reg, b_reg, adder(a_reg, b_reg));
         // $display("probab %d %d %08h", 0, j, adder(a_0j, b_jo1));
         // bt[0][j] <= 0;
-        bt.write(j[9:0], 0);
+        bt.write(j, 0);
         // $display("bt write %d %d %d", 0, j, 0);
 
         if (j + 1 >= n)
@@ -104,8 +114,11 @@ module mkViterbi (Ifc_viterbi);
             state <= INPUT_RD;
         end
         else
+        begin
             j <= j + 1;
-    endrule : input_fwd_t0
+            state <= INPUT_FWD_1;
+        end
+    endrule : input_fwd_t0_1
 
     rule input_fwd_t_1 (state == INPUT_FWD_1 && t > 0);
         let temp;

@@ -10,6 +10,8 @@ interface Ifc_adder;
     method FP32 getAddition(FP32 a, FP32 b);
 endinterface : Ifc_adder
 
+(* synthesize *)
+
 module mkAdder(Ifc_adder);
     method FP32 getAddition(FP32 a, FP32 b);
         return adder(a, b);
