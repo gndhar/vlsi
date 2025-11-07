@@ -44,7 +44,7 @@ endmodule : mkMemory
 
 interface Ifc_viterbi;
     method Bool   isDone();
-    method Action start();
+    method Action start(Bit#(10) n_, Bit#(10) m_);
 endinterface : Ifc_viterbi
 
 (* synthesize *)
@@ -261,11 +261,11 @@ module mkViterbi (Ifc_viterbi);
     //     $display("j: %d", j);
     // endrule : print_state
 
-    method Action start ();
+    method Action start (Bit#(10) n_, Bit#(10) m_);
         if (state == IDLE)
         begin
-            n <= fileiohandler.inputPortA(N, 'b0)[9:0];
-            m <= fileiohandler.inputPortB(N, 'b1)[9:0];
+            n <= n_;
+            m <= m_;
             state <= INPUT_RD;
         end
     endmethod : start
@@ -279,9 +279,12 @@ endmodule : mkViterbi
 module mkViterbi_tb (Empty);
     Ifc_viterbi viterbi <- mkViterbi;
     Reg#(Bit#(2)) state <- mkReg(0);
+    Ifc_fileio  fileiohandler <- mkFileIOHandler;
 
     rule start_testing (state == 0);
-        viterbi.start();
+        let n = fileiohandler.inputPortA(N, 'b0)[9:0];
+        let m = fileiohandler.inputPortB(N, 'b1)[9:0];
+        viterbi.start(n, m);
         state <= 1;
     endrule : start_testing
 
