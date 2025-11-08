@@ -59,8 +59,6 @@ module mkViterbi (Ifc_viterbi);
     // Double-buffered probability arrays - converted to Vec(Reg)
     Vector#(2, Vector#(`MAX_STATES, Reg#(FP32))) viterbi_probs <- replicateM(replicateM(mkRegU));
     
-    Reg#(FP32) initial_prob                              <- mkRegU;
-    Reg#(FP32) emission_prob                             <- mkRegU;
     Reg#(FP32) max_prob                                  <- mkRegU;
     Reg#(Bit#(`MAX_BITS)) best_prev_state                <- mkRegU;
     
@@ -105,14 +103,14 @@ module mkViterbi (Ifc_viterbi);
     endrule : forward_t0_request_initial_prob
 
     rule forward_t0_request_emission_prob (state == FORWARD_INIT && time_step == 0 && isValid(file_read_data));
-        initial_prob <= unpack(fromMaybe(?, file_read_data));
+        viterbi_probs[0][j] <= unpack(fromMaybe(?, file_read_data));
         file_read_data <= tagged Invalid;
         file_read_req <= tagged Valid FileReadRequest{filetype: B, address: j * num_observations + current_observation[9:0] - 1};
         state <= FORWARD_COMPUTE;
     endrule 
 
     rule forward_t0_compute_and_store (state == FORWARD_COMPUTE && time_step == 0 && isValid(file_read_data));
-        viterbi_probs[0][j] <= adder_module.getAddition(initial_prob, unpack(fromMaybe(?, file_read_data)));
+        viterbi_probs[0][j] <= adder_module.getAddition(viterbi_probs[0][j], unpack(fromMaybe(?, file_read_data)));
         file_read_data <= tagged Invalid;
         scratchpad_req <= tagged Valid ScratchpadWriteRequest{address: j, value: 0};
 
