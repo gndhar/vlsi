@@ -11,7 +11,6 @@ import RegFile:: *;
 `define OBS_BITS       5
 `define TIME_BITS      5
 
-// Expanded state machine with more explicit states
 typedef enum {
     IDLE, 
     READ_INPUT, 
@@ -27,13 +26,16 @@ typedef enum {
     // Forward pass t>0
     FWD_T_REQ_TRANS, 
     FWD_T_WAIT_TRANS,
+    FWD_T_COMPUTE,
     FWD_T_CHECK_MAX,
     FWD_T_REQ_EMIT, 
     FWD_T_WAIT_EMIT,
     FWD_T_STORE,
     
     // Backtracking
-    PRE_BACKTRACK, 
+    PRE_BACKTRACK,
+    PRE_BT_READ_PROB,
+    PRE_BT_CHECK,
     BT_REQ_PATH_DATA,
     BT_WAIT_PATH_DATA,
     BT_REQ_BACKTRACK,
@@ -49,7 +51,7 @@ typedef enum {
     FINISH
 } ViterbiState deriving(Bits, Eq, Bounded);
 
-typedef enum {BT_MEM, PATH_MEM} MEMTYPE deriving (Bits, Eq);
+typedef enum {BT_MEM, PATH_MEM, PROB_MEM} MEMTYPE deriving (Bits, Eq);
 
 typedef struct {
     FILETYPE filetype;
@@ -60,7 +62,33 @@ typedef struct {
     MEMTYPE mem_type;
     Bit#(10) address;
     Bit#(6) value;
+} ScratchpadWrite6 deriving (Bits, Eq);
+
+typedef struct {
+    MEMTYPE mem_type;
+    Bit#(6) address;
+    Bit#(32) value;
+} ScratchpadWrite32 deriving (Bits, Eq);
+
+typedef union tagged {
+    ScratchpadWrite6 Write6;
+    ScratchpadWrite32 Write32;
 } ScratchpadWriteRequest deriving (Bits, Eq);
+
+typedef struct {
+    MEMTYPE mem_type;
+    Bit#(10) address;
+} ScratchpadRead10 deriving (Bits, Eq);
+
+typedef struct {
+    MEMTYPE mem_type;
+    Bit#(6) address;
+} ScratchpadRead6 deriving (Bits, Eq);
+
+typedef union tagged {
+    ScratchpadRead10 Read10;
+    ScratchpadRead6 Read6;
+} ScratchpadReadRequest deriving (Bits, Eq);
 
 interface Ifc_viterbi;
     method Bool      isDone();
@@ -71,6 +99,8 @@ interface Ifc_viterbi;
     method Action clearOutputData();
     method Maybe#(ScratchpadWriteRequest) getScratchpadWriteRequest();
     method Action clearScratchpadRequest();
+    method Maybe#(ScratchpadReadRequest) getScratchpadReadRequest();
+    method Action setScratchpadReadData(Bit#(32) data);
 endinterface : Ifc_viterbi
 
 (* synthesize *)
@@ -79,6 +109,8 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Maybe#(Bit#(32))) file_read_data                <- mkReg(tagged Invalid);
     Reg#(Maybe#(Bit#(32))) output_data                   <- mkReg(tagged Invalid);
     Reg#(Maybe#(ScratchpadWriteRequest)) scratchpad_req  <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ScratchpadReadRequest)) scratchpad_read_req <- mkReg(tagged Invalid);
+    Reg#(Maybe#(Bit#(32))) scratchpad_read_data          <- mkReg(tagged Invalid);
     
     Reg#(Bit#(`STATE_BITS)) num_states                   <- mkRegU;
     Reg#(Bit#(`OBS_BITS)) num_observations               <- mkRegU;
@@ -91,10 +123,9 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Bit#(`STATE_BITS)) i                            <- mkReg(0);
     Reg#(Bit#(`STATE_BITS)) j                            <- mkReg(0);
     
-    Vector#(2, Vector#(`MAX_STATES, Reg#(FP32))) viterbi_probs <- replicateM(replicateM(mkRegU));
-    
     Reg#(FP32) max_prob                                  <- mkRegU;
     Reg#(Bit#(`STATE_BITS)) best_prev_state              <- mkRegU;
+    Reg#(FP32) temp_prob                                 <- mkRegU;
     
     Ifc_adder adder_module                               <- mkAdder;
 
@@ -135,7 +166,7 @@ module mkViterbi (Ifc_viterbi);
     endrule
 
     rule forward_t0_wait_initial_prob (state == FWD_T0_WAIT_INIT && isValid(file_read_data));
-        viterbi_probs[0][j] <= unpack(fromMaybe(?, file_read_data));
+        temp_prob <= unpack(fromMaybe(?, file_read_data));
         file_read_data <= tagged Invalid;
         state <= FWD_T0_REQ_EMIT;
     endrule
@@ -146,14 +177,18 @@ module mkViterbi (Ifc_viterbi);
         state <= FWD_T0_WAIT_EMIT;
     endrule
 
-    rule forward_t0_wait_emission_prob (state == FWD_T0_WAIT_EMIT && isValid(file_read_data));
-        viterbi_probs[0][j] <= adder_module.getAddition(viterbi_probs[0][j], unpack(fromMaybe(?, file_read_data)));
+    rule forward_t0_wait_emission_prob (state == FWD_T0_WAIT_EMIT && isValid(file_read_data) && !isValid(scratchpad_req));
+        let result_prob = adder_module.getAddition(temp_prob, unpack(fromMaybe(?, file_read_data)));
         file_read_data <= tagged Invalid;
+        
+        Bit#(6) prob_addr = {1'b0, j};
+        scratchpad_req <= tagged Valid (tagged Write32 ScratchpadWrite32{mem_type: PROB_MEM, address: prob_addr, value: pack(result_prob)});
+        
         state <= FWD_T0_STORE;
     endrule
 
-    rule forward_t0_store (state == FWD_T0_STORE);
-        scratchpad_req <= tagged Valid ScratchpadWriteRequest{mem_type: BT_MEM, address: zeroExtend(j), value: 0};
+    rule forward_t0_store (state == FWD_T0_STORE && !isValid(scratchpad_req));
+        scratchpad_req <= tagged Valid (tagged Write6 ScratchpadWrite6{mem_type: BT_MEM, address: zeroExtend(j), value: 0});
         
         if (j + 1 >= num_states) begin
             j <= 0;
@@ -166,15 +201,24 @@ module mkViterbi (Ifc_viterbi);
     endrule
 
     // ===== FORWARD PASS T>0 =====
-    rule forward_t_request_transition_prob (state == FWD_T_REQ_TRANS);
-        Bit#(10) trans_addr = (zeroExtend(i) + 1) * zeroExtend(num_states) + zeroExtend(j);
-        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: trans_addr};
+    rule forward_t_request_transition_prob (state == FWD_T_REQ_TRANS && !isValid(scratchpad_read_req));
+        Bit#(6) prev_prob_addr = {~time_step[0], i};
+        scratchpad_read_req <= tagged Valid (tagged Read6 ScratchpadRead6{mem_type: PROB_MEM, address: prev_prob_addr});
         state <= FWD_T_WAIT_TRANS;
     endrule
 
-    rule forward_t_wait_transition_prob (state == FWD_T_WAIT_TRANS && isValid(file_read_data));
+    rule forward_t_wait_transition_prob (state == FWD_T_WAIT_TRANS && isValid(scratchpad_read_data) && !isValid(file_read_req));
+        temp_prob <= unpack(fromMaybe(?, scratchpad_read_data));
+        scratchpad_read_data <= tagged Invalid;
+        
+        Bit#(10) trans_addr = (zeroExtend(i) + 1) * zeroExtend(num_states) + zeroExtend(j);
+        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: trans_addr};
+        state <= FWD_T_COMPUTE;
+    endrule
+
+    rule forward_t_compute_candidate (state == FWD_T_COMPUTE && isValid(file_read_data));
         let transition_prob = unpack(fromMaybe(?, file_read_data));
-        let candidate_prob = adder_module.getAddition(viterbi_probs[~time_step[0]][i], transition_prob);
+        let candidate_prob = adder_module.getAddition(temp_prob, transition_prob);
         file_read_data <= tagged Invalid;
         
         if (i == 0 || isGreaterThan(candidate_prob, max_prob)) begin
@@ -199,19 +243,21 @@ module mkViterbi (Ifc_viterbi);
         state <= FWD_T_WAIT_EMIT;
     endrule
 
-    rule forward_t_wait_emission (state == FWD_T_WAIT_EMIT && isValid(file_read_data));
+    rule forward_t_wait_emission (state == FWD_T_WAIT_EMIT && isValid(file_read_data) && !isValid(scratchpad_req));
         let emission_prob = unpack(fromMaybe(?, file_read_data));
         file_read_data <= tagged Invalid;
         
-        let current_buffer = time_step[0];
-        viterbi_probs[current_buffer][j] <= adder_module.getAddition(max_prob, emission_prob);
+        let result_prob = adder_module.getAddition(max_prob, emission_prob);
+        
+        Bit#(6) prob_addr = {time_step[0], j};
+        scratchpad_req <= tagged Valid (tagged Write32 ScratchpadWrite32{mem_type: PROB_MEM, address: prob_addr, value: pack(result_prob)});
         
         state <= FWD_T_STORE;
     endrule
 
-    rule forward_t_store (state == FWD_T_STORE);
-        Bit#(10) backtrack_addr = zeroExtend(time_step) * `MAX_TIME_STEPS + zeroExtend(j);
-        scratchpad_req <= tagged Valid ScratchpadWriteRequest{mem_type: BT_MEM, address: backtrack_addr, value: zeroExtend(best_prev_state + 1)};
+    rule forward_t_store (state == FWD_T_STORE && !isValid(scratchpad_req));
+        Bit#(10) backtrack_addr = zeroExtend(time_step) * zeroExtend(num_states) + zeroExtend(j);
+        scratchpad_req <= tagged Valid (tagged Write6 ScratchpadWrite6{mem_type: BT_MEM, address: backtrack_addr, value: zeroExtend(best_prev_state + 1)});
         
         i <= 0;
         
@@ -226,46 +272,56 @@ module mkViterbi (Ifc_viterbi);
     endrule
 
     // ===== BACKTRACKING =====
-    rule prepare_backtrack (state == PRE_BACKTRACK);
-        let prob_buffer = time_step[0];
-        let current_prob = viterbi_probs[prob_buffer][i];
-        let current_best = best_prev_state;
+    rule prepare_backtrack (state == PRE_BACKTRACK && !isValid(scratchpad_read_req));
+        Bit#(6) prob_addr = {time_step[0], i};
+        scratchpad_read_req <= tagged Valid (tagged Read6 ScratchpadRead6{mem_type: PROB_MEM, address: prob_addr});
+        state <= PRE_BT_READ_PROB;
+    endrule
+
+    rule prepare_backtrack_read_prob (state == PRE_BT_READ_PROB && isValid(scratchpad_read_data));
+        let current_prob = unpack(fromMaybe(?, scratchpad_read_data));
+        scratchpad_read_data <= tagged Invalid;
         
         if (i == 0 || isGreaterThan(current_prob, max_prob)) begin
             max_prob <= current_prob;
             best_prev_state <= i;
-            current_best = i;
         end
         
+        state <= PRE_BT_CHECK;
+    endrule
+
+    rule prepare_backtrack_check (state == PRE_BT_CHECK && !isValid(scratchpad_req));
         if (i + 1 >= num_states) begin
             max_time_step <= time_step + 1;
-            scratchpad_req <= tagged Valid ScratchpadWriteRequest{mem_type: PATH_MEM, address: zeroExtend(time_step), value: zeroExtend(current_best + 1)};
+            scratchpad_req <= tagged Valid (tagged Write6 ScratchpadWrite6{mem_type: PATH_MEM, address: zeroExtend(time_step), value: zeroExtend(best_prev_state + 1)});
             i <= 0;
             time_step <= time_step - 1;
             state <= BT_REQ_PATH_DATA;
-        end else
+        end else begin
             i <= i + 1;
+            state <= PRE_BACKTRACK;
+        end
     endrule
 
-    rule backtrack_request_path_data (state == BT_REQ_PATH_DATA);
-        file_read_req <= tagged Valid FileReadRequest{filetype: M2, address: zeroExtend(time_step) + 1};
+    rule backtrack_request_path_data (state == BT_REQ_PATH_DATA && !isValid(scratchpad_req) && !isValid(scratchpad_read_req));
+        scratchpad_read_req <= tagged Valid (tagged Read6 ScratchpadRead6{mem_type: PATH_MEM, address: zeroExtend(time_step) + 1});
         state <= BT_WAIT_PATH_DATA;
     endrule
 
-    rule backtrack_wait_path_data (state == BT_WAIT_PATH_DATA && isValid(file_read_data));
-        Bit#(10) backtrack_addr = (zeroExtend(time_step) + 1) * `MAX_TIME_STEPS + truncate(fromMaybe(?, file_read_data)) - 1;
-        file_read_req <= tagged Valid FileReadRequest{filetype: M, address: backtrack_addr};
-        file_read_data <= tagged Invalid;
-        state <= BT_WAIT_BACKTRACK;
+    rule backtrack_wait_path_data (state == BT_WAIT_PATH_DATA && isValid(scratchpad_read_data) && !isValid(scratchpad_read_req));
+        Bit#(10) backtrack_addr = (zeroExtend(time_step) + 1) * zeroExtend(num_states) + truncate(fromMaybe(?, scratchpad_read_data)) - 1;
+        scratchpad_read_req <= tagged Valid (tagged Read10 ScratchpadRead10{mem_type: BT_MEM, address: backtrack_addr});
+        scratchpad_read_data <= tagged Invalid;
+        state <= BT_REQ_BACKTRACK;
     endrule
 
-    rule backtrack_wait_backtrack (state == BT_WAIT_BACKTRACK && isValid(file_read_data));
-        scratchpad_req <= tagged Valid ScratchpadWriteRequest{mem_type: PATH_MEM, address: zeroExtend(time_step), value: truncate(fromMaybe(?, file_read_data))};
-        file_read_data <= tagged Invalid;
+    rule backtrack_wait_backtrack (state == BT_REQ_BACKTRACK && isValid(scratchpad_read_data) && !isValid(scratchpad_req));
+        scratchpad_req <= tagged Valid (tagged Write6 ScratchpadWrite6{mem_type: PATH_MEM, address: zeroExtend(time_step), value: truncate(fromMaybe(?, scratchpad_read_data))});
+        scratchpad_read_data <= tagged Invalid;
         state <= BT_STORE;
     endrule
 
-    rule backtrack_store_path (state == BT_STORE);
+    rule backtrack_store_path (state == BT_STORE && !isValid(scratchpad_req));
         if (time_step == 0) begin
             time_step <= 0;
             state <= OUTPUT_REQ_STATE;
@@ -276,14 +332,14 @@ module mkViterbi (Ifc_viterbi);
     endrule
 
     // ===== OUTPUT =====
-    rule output_request_state (state == OUTPUT_REQ_STATE && time_step < max_time_step);
-        file_read_req <= tagged Valid FileReadRequest{filetype: M2, address: zeroExtend(time_step)};
+    rule output_request_state (state == OUTPUT_REQ_STATE && time_step < max_time_step && !isValid(scratchpad_read_req));
+        scratchpad_read_req <= tagged Valid (tagged Read6 ScratchpadRead6{mem_type: PATH_MEM, address: zeroExtend(time_step)});
         state <= OUTPUT_WAIT_STATE;
     endrule
 
-    rule output_wait_state (state == OUTPUT_WAIT_STATE && isValid(file_read_data));
-        Bit#(32) padded_state = fromMaybe(?, file_read_data);
-        file_read_data <= tagged Invalid;
+    rule output_wait_state (state == OUTPUT_WAIT_STATE && isValid(scratchpad_read_data));
+        Bit#(32) padded_state = fromMaybe(?, scratchpad_read_data);
+        scratchpad_read_data <= tagged Invalid;
         output_data <= tagged Valid padded_state;
         state <= OUTPUT_WRITE;
     endrule
@@ -347,9 +403,17 @@ module mkViterbi (Ifc_viterbi);
         scratchpad_req <= tagged Invalid;
     endmethod
 
+    method Maybe#(ScratchpadReadRequest) getScratchpadReadRequest();
+        return scratchpad_read_req;
+    endmethod
+
+    method Action setScratchpadReadData(Bit#(32) data);
+        scratchpad_read_data <= tagged Valid data;
+        scratchpad_read_req <= tagged Invalid;
+    endmethod
+
 endmodule : mkViterbi
 
-// Testbench remains the same
 module mkViterbi_tb (Empty);
     Ifc_viterbi viterbi <- mkViterbi;
     Ifc_fileio fileio_handler <- mkFileIOHandler;
@@ -358,11 +422,29 @@ module mkViterbi_tb (Empty);
     Reg#(Maybe#(FileReadRequest)) pending_file_req <- mkReg(tagged Invalid);
     Reg#(Maybe#(Bit#(32))) pending_output <- mkReg(tagged Invalid);
     Reg#(Maybe#(ScratchpadWriteRequest)) pending_scratchpad_req <- mkReg(tagged Invalid);
+    Reg#(Maybe#(ScratchpadReadRequest)) pending_scratchpad_read_req <- mkReg(tagged Invalid);
 
     RegFile#(Bit#(10), Bit#(6)) scratchpad <- mkRegFileFull;
     RegFile#(Bit#(10), Bit#(6)) scratchpad_path <- mkRegFileFull;
+    RegFile#(Bit#(6), Bit#(32)) scratchpad_probs <- mkRegFileFull;
+    
+    Reg#(Bool) initialized <- mkReg(False);
+    Reg#(Bit#(10)) init_addr <- mkReg(0);
+    
+    rule initialize_scratchpads (!initialized);
+        scratchpad.upd(init_addr, 0);
+        scratchpad_path.upd(init_addr, 0);
+        if (init_addr < 64)
+            scratchpad_probs.upd(truncate(init_addr), 0);
+        
+        if (init_addr == 1023) begin
+            initialized <= True;
+            init_addr <= 0;
+        end else
+            init_addr <= init_addr + 1;
+    endrule
 
-    rule initialize_test (testbench_state == 0);
+    rule initialize_test (testbench_state == 0 && initialized);
         let num_states = truncate(fileio_handler.inputPortA(N, 'b0));
         let num_observations = truncate(fileio_handler.inputPortB(N, 'b1));
         viterbi.start(num_states, num_observations);
@@ -375,13 +457,7 @@ module mkViterbi_tb (Empty);
     
     rule service_file_read_request (testbench_state == 1 && isValid(pending_file_req));
         let request = fromMaybe(?, pending_file_req);
-        Bit#(32) data;
-        if (request.filetype == M)
-            data = zeroExtend(scratchpad.sub(request.address));
-        else if (request.filetype == M2)
-            data = zeroExtend(scratchpad_path.sub(request.address));
-        else
-            data = fileio_handler.inputPortA(request.filetype, request.address);
+        Bit#(32) data = fileio_handler.inputPortA(request.filetype, request.address);
         viterbi.setFileReadData(data);
         pending_file_req <= tagged Invalid;
     endrule
@@ -396,16 +472,51 @@ module mkViterbi_tb (Empty);
         pending_output <= tagged Invalid;
     endrule
 
-    rule capture_scratchpad_request (testbench_state == 1 && isValid(viterbi.getScratchpadWriteRequest()) && !isValid(pending_scratchpad_req));
+    rule capture_scratchpad_request (testbench_state == 1 && isValid(viterbi.getScratchpadWriteRequest()) && !isValid(pending_scratchpad_req) && !isValid(pending_scratchpad_read_req));
         pending_scratchpad_req <= viterbi.getScratchpadWriteRequest();
     endrule
 
-    rule service_scratchpad_request (testbench_state == 1 && isValid(pending_scratchpad_req));
+    rule service_scratchpad_request (testbench_state == 1 && isValid(pending_scratchpad_req) && !isValid(pending_scratchpad_read_req));
         let request = fromMaybe(?, pending_scratchpad_req);
-        if (request.mem_type == BT_MEM) scratchpad.upd(request.address, zeroExtend(request.value));
-        else scratchpad_path.upd(request.address, request.value);
+        case (request) matches
+            tagged Write6 .wr: begin
+                if (wr.mem_type == BT_MEM) 
+                    scratchpad.upd(wr.address, wr.value);
+                else if (wr.mem_type == PATH_MEM)
+                    scratchpad_path.upd(wr.address, wr.value);
+            end
+            tagged Write32 .wr: begin
+                if (wr.mem_type == PROB_MEM)
+                    scratchpad_probs.upd(wr.address, wr.value);
+            end
+        endcase
         viterbi.clearScratchpadRequest();
         pending_scratchpad_req <= tagged Invalid;
+    endrule
+
+    rule capture_scratchpad_read_request (testbench_state == 1 && isValid(viterbi.getScratchpadReadRequest()) && !isValid(pending_scratchpad_read_req) && !isValid(pending_scratchpad_req));
+        pending_scratchpad_read_req <= viterbi.getScratchpadReadRequest();
+    endrule
+
+    rule service_scratchpad_read_request (testbench_state == 1 && isValid(pending_scratchpad_read_req) && !isValid(pending_scratchpad_req));
+        let request = fromMaybe(?, pending_scratchpad_read_req);
+        Bit#(32) data = 0;
+        case (request) matches
+            tagged Read10 .rd: begin
+                if (rd.mem_type == BT_MEM)
+                    data = zeroExtend(scratchpad.sub(rd.address));
+                else if (rd.mem_type == PATH_MEM)
+                    data = zeroExtend(scratchpad_path.sub(rd.address));
+            end
+            tagged Read6 .rd: begin
+                if (rd.mem_type == PROB_MEM)
+                    data = scratchpad_probs.sub(rd.address);
+                else if (rd.mem_type == PATH_MEM)
+                    data = zeroExtend(scratchpad_path.sub(zeroExtend(rd.address)));
+            end
+        endcase
+        viterbi.setScratchpadReadData(data);
+        pending_scratchpad_read_req <= tagged Invalid;
     endrule
 
     rule wait_for_completion (testbench_state == 1 && viterbi.isDone());
