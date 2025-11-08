@@ -6,7 +6,9 @@ import fileio:: *;
 
 `define MAX_TIME_STEPS 32
 `define MAX_STATES     32
-`define MAX_BITS       10
+`define STATE_BITS     5   // log2(32) = 5 bits for state index
+`define OBS_BITS       5   // log2(32) = 5 bits for observation index
+`define TIME_BITS      5   // log2(32) = 5 bits for time step
 
 typedef enum {IDLE, READ_INPUT, FORWARD_INIT, FORWARD_COMPUTE, PRE_BACKTRACK, BACKTRACK, OUTPUT_PATH, FINISH} ViterbiState deriving(Bits, Eq, Bounded);
 
@@ -17,12 +19,12 @@ typedef struct {
 
 typedef struct {
     Bit#(10) address;
-    Bit#(32) value;
+    Bit#(8) value;
 } ScratchpadWriteRequest deriving (Bits, Eq);
 
 interface Ifc_viterbi;
     method Bool      isDone();
-    method Action    start(Bit#(10) num_states, Bit#(10) num_observations);
+    method Action    start(Bit#(`STATE_BITS) num_states, Bit#(`OBS_BITS) num_observations);
 
     // file input
     method Maybe#(FileReadRequest) getFileReadRequest();
@@ -45,25 +47,25 @@ module mkViterbi (Ifc_viterbi);
     Reg#(Maybe#(Bit#(32))) output_data                   <- mkReg(tagged Invalid);
     Reg#(Maybe#(ScratchpadWriteRequest)) scratchpad_req  <- mkReg(tagged Invalid);
     
-    Reg#(Bit#(`MAX_BITS)) num_states                     <- mkRegU;
-    Reg#(Bit#(`MAX_BITS)) num_observations               <- mkRegU;
-    Reg#(Bit#(`MAX_BITS)) input_position                 <- mkReg(0);
+    Reg#(Bit#(`STATE_BITS)) num_states                   <- mkRegU;
+    Reg#(Bit#(`OBS_BITS)) num_observations               <- mkRegU;
+    Reg#(Bit#(10)) input_position                        <- mkReg(0);
     Reg#(Bit#(32)) current_observation                   <- mkRegU;
     
     Reg#(ViterbiState) state                             <- mkReg(IDLE);
-    Reg#(Bit#(`MAX_BITS)) time_step                      <- mkReg(0);
-    Reg#(Bit#(`MAX_BITS)) max_time_step                  <- mkReg(0);
-    Reg#(Bit#(`MAX_BITS)) i                              <- mkReg(0);
-    Reg#(Bit#(`MAX_BITS)) j                              <- mkReg(0);
+    Reg#(Bit#(`TIME_BITS)) time_step                     <- mkReg(0);
+    Reg#(Bit#(`TIME_BITS)) max_time_step                 <- mkReg(0);
+    Reg#(Bit#(`STATE_BITS)) i                            <- mkReg(0);
+    Reg#(Bit#(`STATE_BITS)) j                            <- mkReg(0);
     
     // Double-buffered probability arrays - converted to Vec(Reg)
     Vector#(2, Vector#(`MAX_STATES, Reg#(FP32))) viterbi_probs <- replicateM(replicateM(mkRegU));
     
     Reg#(FP32) max_prob                                  <- mkRegU;
-    Reg#(Bit#(`MAX_BITS)) best_prev_state                <- mkRegU;
+    Reg#(Bit#(`STATE_BITS)) best_prev_state              <- mkRegU;
     
-    // Optimal path array - converted to Vec(Reg)
-    Vector#(`MAX_TIME_STEPS, Reg#(Bit#(`MAX_BITS))) optimal_path <- replicateM(mkRegU);
+    // Optimal path array - converted to Vec(Reg) - stores state indices
+    Vector#(`MAX_TIME_STEPS, Reg#(Bit#(`STATE_BITS))) optimal_path <- replicateM(mkRegU);
     
     Ifc_adder adder_module                               <- mkAdder;
 
@@ -98,21 +100,22 @@ module mkViterbi (Ifc_viterbi);
 
     // Forward pass - Time step 0 initialization
     rule forward_t0_request_initial_prob (state == FORWARD_INIT && time_step == 0 && !isValid(file_read_data));
-        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: j};
+        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: zeroExtend(j)};
         file_read_data <= tagged Invalid;
     endrule : forward_t0_request_initial_prob
 
     rule forward_t0_request_emission_prob (state == FORWARD_INIT && time_step == 0 && isValid(file_read_data));
         viterbi_probs[0][j] <= unpack(fromMaybe(?, file_read_data));
         file_read_data <= tagged Invalid;
-        file_read_req <= tagged Valid FileReadRequest{filetype: B, address: j * num_observations + current_observation[9:0] - 1};
+        Bit#(10) emission_addr = zeroExtend(j) * zeroExtend(num_observations) + truncate(current_observation) - 1;
+        file_read_req <= tagged Valid FileReadRequest{filetype: B, address: emission_addr};
         state <= FORWARD_COMPUTE;
     endrule 
 
     rule forward_t0_compute_and_store (state == FORWARD_COMPUTE && time_step == 0 && isValid(file_read_data));
         viterbi_probs[0][j] <= adder_module.getAddition(viterbi_probs[0][j], unpack(fromMaybe(?, file_read_data)));
         file_read_data <= tagged Invalid;
-        scratchpad_req <= tagged Valid ScratchpadWriteRequest{address: j, value: 0};
+        scratchpad_req <= tagged Valid ScratchpadWriteRequest{address: zeroExtend(j), value: 0};
 
         if (j + 1 >= num_states)
         begin
@@ -141,7 +144,8 @@ module mkViterbi (Ifc_viterbi);
             buffer_idx = 'b1;
             prob_buffer = 'b0;
         end
-        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: (i + 1) * num_states + j};
+        Bit#(10) trans_addr = (zeroExtend(i) + 1) * zeroExtend(num_states) + zeroExtend(j);
+        file_read_req <= tagged Valid FileReadRequest{filetype: A, address: trans_addr};
         file_read_data <= tagged Invalid;
     endrule : forward_t_request_transition_prob
     
@@ -165,7 +169,8 @@ module mkViterbi (Ifc_viterbi);
     endrule : forward_t_continue_search
 
     rule forward_t_request_emission (state == FORWARD_COMPUTE && time_step > 0 && i + 1 >= num_states && !isValid(file_read_data));
-        file_read_req <= tagged Valid FileReadRequest{filetype: B, address: j * num_observations + current_observation[9:0] - 1};
+        Bit#(10) emission_addr = zeroExtend(j) * zeroExtend(num_observations) + truncate(current_observation) - 1;
+        file_read_req <= tagged Valid FileReadRequest{filetype: B, address: emission_addr};
         file_read_data <= tagged Invalid;
     endrule : forward_t_request_emission
 
@@ -176,8 +181,8 @@ module mkViterbi (Ifc_viterbi);
         let current_buffer = time_step[0];
         viterbi_probs[current_buffer][j] <= adder_module.getAddition(max_prob, emission_prob);
         
-        Bit#(10) backtrack_addr = (time_step * `MAX_TIME_STEPS + j)[9:0];
-        scratchpad_req <= tagged Valid ScratchpadWriteRequest{address: backtrack_addr, value: {'b0, best_prev_state + 1}};
+        Bit#(10) backtrack_addr = zeroExtend(time_step) * `MAX_TIME_STEPS + zeroExtend(j);
+        scratchpad_req <= tagged Valid ScratchpadWriteRequest{address: backtrack_addr, value: zeroExtend(best_prev_state + 1)};
         
         let next_j = j + 1;
         let next_time = time_step + 1;
@@ -186,15 +191,8 @@ module mkViterbi (Ifc_viterbi);
         if (next_j >= num_states)
         begin
             j <= 0;
-            if (next_time >= `MAX_TIME_STEPS)
-            begin
-                state <= FINISH;
-            end
-            else
-            begin
                 time_step <= next_time;
                 state <= READ_INPUT;
-            end
         end
         else
         begin
@@ -230,13 +228,13 @@ module mkViterbi (Ifc_viterbi);
 
     // Backtracking - recover optimal path
     rule backtrack_request_path (state == BACKTRACK && !isValid(file_read_data));
-        let backtrack_addr = ((time_step + 1) * `MAX_TIME_STEPS + optimal_path[time_step + 1] - 1)[9:0];
+        Bit#(10) backtrack_addr = (zeroExtend(time_step) + 1) * `MAX_TIME_STEPS + zeroExtend(optimal_path[time_step + 1]) - 1;
         file_read_req <= tagged Valid FileReadRequest{filetype: M, address: backtrack_addr};
         file_read_data <= tagged Invalid;
     endrule : backtrack_request_path
 
     rule backtrack_store_path (state == BACKTRACK && isValid(file_read_data));
-        optimal_path[time_step] <= fromMaybe(?, file_read_data)[9:0];
+        optimal_path[time_step] <= truncate(fromMaybe(?, file_read_data));
         file_read_data <= tagged Invalid;
 
         if (0 >= time_step)
@@ -250,7 +248,7 @@ module mkViterbi (Ifc_viterbi);
 
     // Output optimal path
     rule output_path_states (state == OUTPUT_PATH && time_step < max_time_step && !isValid(output_data));
-        Bit#(32) padded_state = {'b0, optimal_path[time_step]};
+        Bit#(32) padded_state = zeroExtend(optimal_path[time_step]);
         output_data <= tagged Valid padded_state;
         time_step <= time_step + 1;
     endrule : output_path_states
@@ -267,7 +265,7 @@ module mkViterbi (Ifc_viterbi);
         state <= IDLE;
     endrule : finish_execution
 
-    method Action start (Bit#(10) num_states_, Bit#(10) num_observations_);
+    method Action start (Bit#(`STATE_BITS) num_states_, Bit#(`OBS_BITS) num_observations_);
         if (state == IDLE)
         begin
             num_states <= num_states_;
@@ -316,8 +314,8 @@ module mkViterbi_tb (Empty);
     Reg#(Maybe#(ScratchpadWriteRequest)) pending_scratchpad_req <- mkReg(tagged Invalid);
 
     rule initialize_test (testbench_state == 0);
-        let num_states = fileio_handler.inputPortA(N, 'b0)[9:0];
-        let num_observations = fileio_handler.inputPortB(N, 'b1)[9:0];
+        let num_states = truncate(fileio_handler.inputPortA(N, 'b0));
+        let num_observations = truncate(fileio_handler.inputPortB(N, 'b1));
         viterbi.start(num_states, num_observations);
         testbench_state <= 1;
     endrule : initialize_test
@@ -349,7 +347,7 @@ module mkViterbi_tb (Empty);
 
     rule service_scratchpad_request (testbench_state == 1 && isValid(pending_scratchpad_req));
         let request = fromMaybe(?, pending_scratchpad_req);
-        fileio_handler.memWrite(request.address, request.value);
+        fileio_handler.memWrite(request.address, zeroExtend(request.value));
         viterbi.clearScratchpadRequest();
         pending_scratchpad_req <= tagged Invalid;
     endrule : service_scratchpad_request
