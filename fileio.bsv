@@ -2,7 +2,7 @@ package fileio;
 
 import RegFile :: *;
 
-typedef enum {N, A, B, I, M} FILETYPE deriving (Bits, Eq, Bounded);
+typedef enum {N, A, B, I, M, M2} FILETYPE deriving (Bits, Eq, Bounded);
 
 interface Ifc_fileio;
     method Bit#(32) inputPortA(FILETYPE filetype, Bit#(10) offset);
