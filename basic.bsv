@@ -3,6 +3,7 @@ package basic;
 import Vector :: *;
 import FP32 :: *;
 import fileio:: *;
+import RegFile:: *;
 
 `define MAX_TIME_STEPS 32
 `define MAX_STATES     32
@@ -19,7 +20,7 @@ typedef struct {
 
 typedef struct {
     Bit#(10) address;
-    Bit#(8) value;
+    Bit#(6) value;
 } ScratchpadWriteRequest deriving (Bits, Eq);
 
 interface Ifc_viterbi;
@@ -307,58 +308,69 @@ endmodule : mkViterbi
 
 module mkViterbi_tb (Empty);
     Ifc_viterbi viterbi <- mkViterbi;
-    Reg#(Bit#(2)) testbench_state <- mkReg(0);
     Ifc_fileio fileio_handler <- mkFileIOHandler;
+
+    Reg#(Bit#(2)) testbench_state <- mkReg(0);
+
     Reg#(Maybe#(FileReadRequest)) pending_file_req <- mkReg(tagged Invalid);
     Reg#(Maybe#(Bit#(32))) pending_output <- mkReg(tagged Invalid);
     Reg#(Maybe#(ScratchpadWriteRequest)) pending_scratchpad_req <- mkReg(tagged Invalid);
+
+    // ✅ Separate scratchpad memory outside fileio
+    RegFile#(Bit#(10), Bit#(32)) scratchpad <- mkRegFileFull;
 
     rule initialize_test (testbench_state == 0);
         let num_states = truncate(fileio_handler.inputPortA(N, 'b0));
         let num_observations = truncate(fileio_handler.inputPortB(N, 'b1));
         viterbi.start(num_states, num_observations);
         testbench_state <= 1;
-    endrule : initialize_test
+    endrule
 
+    // ---- File I/O ----
     rule capture_file_read_request (testbench_state == 1 && isValid(viterbi.getFileReadRequest()) && !isValid(pending_file_req));
         pending_file_req <= viterbi.getFileReadRequest();
-    endrule : capture_file_read_request
+    endrule
     
     rule service_file_read_request (testbench_state == 1 && isValid(pending_file_req));
         let request = fromMaybe(?, pending_file_req);
-        let data = fileio_handler.inputPortA(request.filetype, {'b0, request.address});
+        let data = (request.filetype == M)
+                     ? scratchpad.sub(request.address)   // ✅ Fetch from scratchpad
+                     : fileio_handler.inputPortA(request.filetype, request.address);
         viterbi.setFileReadData(data);
         pending_file_req <= tagged Invalid;
-    endrule : service_file_read_request
+    endrule
 
+    // ---- Output ----
     rule capture_output_data (testbench_state == 1 && isValid(viterbi.getOutputData()) && !isValid(pending_output));
         pending_output <= viterbi.getOutputData();
-    endrule : capture_output_data
+    endrule
 
     rule write_output_data (testbench_state == 1 && isValid(pending_output));
         viterbi.clearOutputData();
         fileio_handler.outputPort(fromMaybe(?, pending_output));
         pending_output <= tagged Invalid;
-    endrule : write_output_data
+    endrule
 
+    // ---- Scratchpad writes ----
     rule capture_scratchpad_request (testbench_state == 1 && isValid(viterbi.getScratchpadWriteRequest()) && !isValid(pending_scratchpad_req));
         pending_scratchpad_req <= viterbi.getScratchpadWriteRequest();
-    endrule : capture_scratchpad_request
+    endrule
 
     rule service_scratchpad_request (testbench_state == 1 && isValid(pending_scratchpad_req));
         let request = fromMaybe(?, pending_scratchpad_req);
-        fileio_handler.memWrite(request.address, zeroExtend(request.value));
+        scratchpad.upd(request.address, zeroExtend(request.value)); // ✅ store locally
         viterbi.clearScratchpadRequest();
         pending_scratchpad_req <= tagged Invalid;
-    endrule : service_scratchpad_request
+    endrule
 
     rule wait_for_completion (testbench_state == 1 && viterbi.isDone());
         testbench_state <= 2;
-    endrule : wait_for_completion
+    endrule
 
     rule finish_testbench (testbench_state == 2);
         $finish(0);
-    endrule : finish_testbench
+    endrule
 endmodule : mkViterbi_tb
+
 
 endpackage : basic
