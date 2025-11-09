@@ -54,4 +54,7 @@ if __name__ == "__main__":
         print("Usage: python3 compare_outputs.py <expected_output.dat> <evaluated_output.dat> <testname>")
         sys.exit(1)
 
-    compare_files(sys.argv[1], sys.argv[2], sys.argv[3])
+    if (compare_files(sys.argv[1], sys.argv[2], sys.argv[3])):
+        sys.exit(0)
+    else:
+        sys.exit(1)

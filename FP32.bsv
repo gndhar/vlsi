@@ -25,34 +25,29 @@ function FP32 adder(FP32 a, FP32 b);
     begin
         let dexp = a.exponent - b.exponent;
 
-        // 1.hidden + mantissa + 3 extra bits for GRS
         Bit#(27) amant = {'b1, a.mantissa, 3'b000};
         Bit#(27) bmant = {'b1, b.mantissa, 3'b000} >> dexp;
 
         Bit#(28) sum = zeroExtend(amant) + zeroExtend(bmant);
 
-        // Normalize
         Bit#(27) norm;
         Bit#(8)  expn = a.exponent;
         if (sum[27] == 1) begin
-            norm = sum[27:1];          // shift right by 1
+            norm = sum[27:1];
             expn = a.exponent + 1;
         end else begin
             norm = sum[26:0];
         end
 
-        // Extract mantissa & GRS
         Bit#(23) mant_main = norm[25:3];
         Bool  guard = unpack(norm[2]);
         Bool  roundb = unpack(norm[1]);
         Bool  sticky = unpack(|norm[0]);
 
-        // Round to nearest even
         Bit#(25) mant_ext = zeroExtend(mant_main);
         if (guard && (roundb || sticky || unpack(mant_main[0])))
             mant_ext = mant_ext + 1;
 
-        // Check overflow from rounding
         if (mant_ext[23] == 1 && mant_ext[24] == 1) begin
             out.mantissa = mant_ext[23:1];
             out.exponent = expn + 1;
@@ -145,13 +140,13 @@ function Bool isGreaterThan(FP32 value, FP32 target);
     return a;
 endfunction: isGreaterThan
 
-module mkAdder_tb (Empty);
+module mkFP32_tb (Empty);
     rule checkAddition;
         let a = unpack('hc1230035);
         let b = unpack('hc03cda31);
         $display("%10h", isGreaterThan(a, b));
         $finish(0);
     endrule : checkAddition
-endmodule: mkAdder_tb
+endmodule: mkFP32_tb
 
 endpackage : FP32

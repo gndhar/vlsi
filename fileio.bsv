@@ -37,7 +37,7 @@ module mkFileIOHandler (Ifc_fileio);
             A: return readFileA.sub(offset);
             B: return readFileB.sub(offset);
             I: return readFileI.sub(offset);
-            default: return 0; // M now handled externally
+            default: return 0;
         endcase
     endmethod
 

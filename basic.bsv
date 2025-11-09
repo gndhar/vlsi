@@ -129,7 +129,7 @@ module mkViterbi (Ifc_viterbi);
     
     Ifc_adder adder_module                               <- mkAdder;
 
-    // ===== INPUT READING =====
+    // Read Input
     rule request_input_observation (state == READ_INPUT);
         file_read_req <= tagged Valid FileReadRequest{filetype: I, address: input_position};
         state <= PROCESS_INPUT;
@@ -159,7 +159,7 @@ module mkViterbi (Ifc_viterbi);
         input_position <= input_position + 1;
     endrule
 
-    // ===== FORWARD PASS T=0 =====
+    // Forward Pass: t = 0
     rule forward_t0_request_initial_prob (state == FWD_T0_REQ_INIT);
         file_read_req <= tagged Valid FileReadRequest{filetype: A, address: zeroExtend(j)};
         state <= FWD_T0_WAIT_INIT;
@@ -200,7 +200,7 @@ module mkViterbi (Ifc_viterbi);
         end
     endrule
 
-    // ===== FORWARD PASS T>0 =====
+    // Forward Pass: t > 0
     rule forward_t_request_transition_prob (state == FWD_T_REQ_TRANS && !isValid(scratchpad_read_req));
         Bit#(6) prev_prob_addr = {~time_step[0], i};
         scratchpad_read_req <= tagged Valid (tagged Read6 ScratchpadRead6{mem_type: PROB_MEM, address: prev_prob_addr});
@@ -271,7 +271,7 @@ module mkViterbi (Ifc_viterbi);
         end
     endrule
 
-    // ===== BACKTRACKING =====
+    // Backtracking
     rule prepare_backtrack (state == PRE_BACKTRACK && !isValid(scratchpad_read_req));
         Bit#(6) prob_addr = {time_step[0], i};
         scratchpad_read_req <= tagged Valid (tagged Read6 ScratchpadRead6{mem_type: PROB_MEM, address: prob_addr});
@@ -336,7 +336,7 @@ module mkViterbi (Ifc_viterbi);
         end
     endrule
 
-    // ===== OUTPUT =====
+    // Output
     rule output_request_state (state == OUTPUT_REQ_STATE && time_step < max_time_step && !isValid(scratchpad_read_req));
         scratchpad_read_req <= tagged Valid (tagged Read6 ScratchpadRead6{mem_type: PATH_MEM, address: zeroExtend(time_step)});
         state <= OUTPUT_WAIT_STATE;
@@ -370,7 +370,7 @@ module mkViterbi (Ifc_viterbi);
         state <= IDLE;
     endrule
 
-    // ===== METHODS =====
+    // Methods
     method Action start (Bit#(`STATE_BITS) num_states_, Bit#(`OBS_BITS) num_observations_);
         if (state == IDLE) begin
             num_states <= num_states_;
