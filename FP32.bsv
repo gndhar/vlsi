@@ -6,8 +6,7 @@ typedef struct {
     Bit#(23) mantissa;
 } FP32 deriving(Bits, Eq);
 
-// Multi-cycle adder interface for negative values only
-interface Ifc_adder;
+interface Ifc_adder; // negative values only
     method Action start(FP32 a, FP32 b);
     method ActionValue#(FP32) getResult();
 endinterface : Ifc_adder
@@ -95,7 +94,6 @@ module mkAdder(Ifc_adder);
     endmethod
 endmodule : mkAdder
 
-// Simple comparison function for negative values only
 function Bool isGreaterThan(FP32 value, FP32 target); // only negative inputs
     if ((target.exponent > value.exponent) || (target.exponent == value.exponent && target.mantissa > value.mantissa))
         return True;
@@ -103,7 +101,6 @@ function Bool isGreaterThan(FP32 value, FP32 target); // only negative inputs
         return False;
 endfunction: isGreaterThan
 
-// Testbench
 module mkFP32_tb (Empty);
     Ifc_adder adder <- mkAdder();
     Reg#(Bool) test_started <- mkReg(False);
