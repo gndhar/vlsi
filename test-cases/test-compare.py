@@ -13,15 +13,15 @@ def compare_files(ref_path, eval_path, testname, tol=1e-5):
         exp_lines = [line.strip().lower() for line in content1]
         eval_lines = [line.strip().lower() for line in content2]
 
+    ok = True
     if len(exp_lines) != len(eval_lines):
         print(f"Line count mismatch: {len(exp_lines)} vs {len(eval_lines)}")
-        return False
+        ok = False
 
-    ok = True
     n = len(exp_lines)
     i = 0
 
-    while i < n:
+    while i < n and len(exp_lines) == len(eval_lines):
         if int(exp_lines[i], 16) == int(eval_lines[i], 16):
             i += 1
             continue

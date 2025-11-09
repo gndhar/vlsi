@@ -8,7 +8,7 @@ import RegFile:: *;
 `define MAX_TIME_STEPS 32
 `define MAX_STATES     32
 `define STATE_BITS     5
-`define OBS_BITS       6
+`define OBS_BITS       9
 `define TIME_BITS      5
 
 typedef enum {
@@ -295,8 +295,13 @@ module mkViterbi (Ifc_viterbi);
             max_time_step <= time_step + 1;
             scratchpad_req <= tagged Valid (tagged Write6 ScratchpadWrite6{mem_type: PATH_MEM, address: zeroExtend(time_step), value: zeroExtend(best_prev_state + 1)});
             i <= 0;
+            if (time_step == 0) begin
+                state <= OUTPUT_REQ_STATE;
+            end
+            else begin
             time_step <= time_step - 1;
             state <= BT_REQ_PATH_DATA;
+            end
         end else begin
             i <= i + 1;
             state <= PRE_BACKTRACK;

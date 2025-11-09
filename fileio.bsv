@@ -52,7 +52,7 @@ module mkFileIOHandler (Ifc_fileio);
     endmethod
 
     method Action outputPort (Bit#(32) data);
-        $display("%08h", data);
+        // $display("%08h", data);
         $fwrite(outputFile, "%08h\n", data);
     endmethod
 
