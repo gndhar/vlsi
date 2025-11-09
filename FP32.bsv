@@ -18,8 +18,8 @@ module mkAdder(Ifc_adder);
     endmethod : getAddition
 endmodule : mkAdder
 
-function FP32 adder(FP32 a, FP32 b);
-    FP32 out = FP32{sign: a.sign, exponent: 'b1, mantissa: 'b01};
+function FP32 adder(FP32 a, FP32 b); // only handles negative numbers
+    FP32 out = FP32{sign: 'b1, exponent: 'b1, mantissa: 'b01};
 
     if (a.exponent >= b.exponent)
     begin
@@ -110,33 +110,12 @@ module mkGreater(Ifc_greater);
     endmethod : isGreater
 endmodule : mkGreater
 
-function Bool isGreaterThan(FP32 value, FP32 target);
+function Bool isGreaterThan(FP32 value, FP32 target); // only negative inputs
     let a = False;
-    if (value.sign != target.sign)
-    begin
-        if (value.sign > target.sign)
-            a = True;
-    end
-    else if (value.sign == 0)
-    begin
-        if (value.exponent > target.exponent)
-            a = True;
-        else if (value.exponent == target.exponent)
-        begin
-            if (value.mantissa > target.mantissa)
-                a = True;
-        end
-    end
-    else if (value.sign == 1)
-    begin
-        if (target.exponent > value.exponent)
-            a = True;
-        else if (target.exponent == value.exponent)
-        begin
-            if (target.mantissa > value.mantissa)
-                a = True;
-        end
-    end
+    if (target.exponent > value.exponent)
+        a = True;
+    else if (target.exponent == value.exponent && target.mantissa > value.mantissa)
+        a = True;
     return a;
 endfunction: isGreaterThan
 
