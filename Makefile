@@ -1,4 +1,4 @@
-TOPFILE      = basic.bsv
+TOPFILE      = viterbi_tb.bsv
 TOPMODULE    = mkViterbi_tb
 BSVINCDIR    = .:%/Libraries
 BSCDEFINES   = RV64
