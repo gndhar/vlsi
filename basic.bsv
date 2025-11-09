@@ -7,7 +7,7 @@ import RegFile:: *;
 
 `define MAX_STATES     32
 `define STATE_BITS     5
-`define OBS_BITS       9
+`define OBS_BITS       10
 `define TIME_BITS      5
 
 typedef enum {
