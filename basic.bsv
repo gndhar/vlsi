@@ -5,7 +5,6 @@ import FP32 :: *;
 import fileio:: *;
 import RegFile:: *;
 
-`define MAX_TIME_STEPS 32
 `define MAX_STATES     32
 `define STATE_BITS     5
 `define OBS_BITS       9
@@ -21,15 +20,20 @@ typedef enum {
     FWD_T0_WAIT_INIT,
     FWD_T0_REQ_EMIT, 
     FWD_T0_WAIT_EMIT,
+    FWD_T0_ADD_START,
+    FWD_T0_ADD_WAIT,
     FWD_T0_STORE,
     
     // Forward pass t>0
     FWD_T_REQ_TRANS, 
     FWD_T_WAIT_TRANS,
-    FWD_T_COMPUTE,
+    FWD_T_ADD_START,
+    FWD_T_ADD_WAIT,
     FWD_T_CHECK_MAX,
     FWD_T_REQ_EMIT, 
     FWD_T_WAIT_EMIT,
+    FWD_T_ADD_EMIT_START,
+    FWD_T_ADD_EMIT_WAIT,
     FWD_T_STORE,
     
     // Backtracking
@@ -126,6 +130,7 @@ module mkViterbi (Ifc_viterbi);
     Reg#(FP32) max_prob                                  <- mkRegU;
     Reg#(Bit#(`STATE_BITS)) best_prev_state              <- mkRegU;
     Reg#(FP32) temp_prob                                 <- mkRegU;
+    Reg#(FP32) emission_prob_reg                         <- mkRegU;
     
     Ifc_adder adder_module                               <- mkAdder;
 
@@ -177,9 +182,19 @@ module mkViterbi (Ifc_viterbi);
         state <= FWD_T0_WAIT_EMIT;
     endrule
 
-    rule forward_t0_wait_emission_prob (state == FWD_T0_WAIT_EMIT && isValid(file_read_data) && !isValid(scratchpad_req));
-        let result_prob = adder_module.getAddition(temp_prob, unpack(fromMaybe(?, file_read_data)));
+    rule forward_t0_wait_emission_prob (state == FWD_T0_WAIT_EMIT && isValid(file_read_data));
+        emission_prob_reg <= unpack(fromMaybe(?, file_read_data));
         file_read_data <= tagged Invalid;
+        state <= FWD_T0_ADD_START;
+    endrule
+
+    rule forward_t0_addition_start (state == FWD_T0_ADD_START);
+        adder_module.start(temp_prob, emission_prob_reg);
+        state <= FWD_T0_ADD_WAIT;
+    endrule
+
+    rule forward_t0_addition_wait (state == FWD_T0_ADD_WAIT && !isValid(scratchpad_req));
+        let result_prob <- adder_module.getResult();
         
         Bit#(6) prob_addr = {1'b0, j};
         scratchpad_req <= tagged Valid (tagged Write32 ScratchpadWrite32{mem_type: PROB_MEM, address: prob_addr, value: pack(result_prob)});
@@ -213,13 +228,18 @@ module mkViterbi (Ifc_viterbi);
         
         Bit#(10) trans_addr = (zeroExtend(i) + 1) * zeroExtend(num_states) + zeroExtend(j);
         file_read_req <= tagged Valid FileReadRequest{filetype: A, address: trans_addr};
-        state <= FWD_T_COMPUTE;
+        state <= FWD_T_ADD_START;
     endrule
 
-    rule forward_t_compute_candidate (state == FWD_T_COMPUTE && isValid(file_read_data));
+    rule forward_t_addition_start (state == FWD_T_ADD_START && isValid(file_read_data));
         let transition_prob = unpack(fromMaybe(?, file_read_data));
-        let candidate_prob = adder_module.getAddition(temp_prob, transition_prob);
         file_read_data <= tagged Invalid;
+        adder_module.start(temp_prob, transition_prob);
+        state <= FWD_T_ADD_WAIT;
+    endrule
+
+    rule forward_t_addition_wait (state == FWD_T_ADD_WAIT);
+        let candidate_prob <- adder_module.getResult();
         
         if (i == 0 || isGreaterThan(candidate_prob, max_prob)) begin
             max_prob <= candidate_prob;
@@ -243,11 +263,19 @@ module mkViterbi (Ifc_viterbi);
         state <= FWD_T_WAIT_EMIT;
     endrule
 
-    rule forward_t_wait_emission (state == FWD_T_WAIT_EMIT && isValid(file_read_data) && !isValid(scratchpad_req));
-        let emission_prob = unpack(fromMaybe(?, file_read_data));
+    rule forward_t_wait_emission (state == FWD_T_WAIT_EMIT && isValid(file_read_data));
+        emission_prob_reg <= unpack(fromMaybe(?, file_read_data));
         file_read_data <= tagged Invalid;
-        
-        let result_prob = adder_module.getAddition(max_prob, emission_prob);
+        state <= FWD_T_ADD_EMIT_START;
+    endrule
+
+    rule forward_t_emission_addition_start (state == FWD_T_ADD_EMIT_START);
+        adder_module.start(max_prob, emission_prob_reg);
+        state <= FWD_T_ADD_EMIT_WAIT;
+    endrule
+
+    rule forward_t_emission_addition_wait (state == FWD_T_ADD_EMIT_WAIT && !isValid(scratchpad_req));
+        let result_prob <- adder_module.getResult();
         
         Bit#(6) prob_addr = {time_step[0], j};
         scratchpad_req <= tagged Valid (tagged Write32 ScratchpadWrite32{mem_type: PROB_MEM, address: prob_addr, value: pack(result_prob)});
